@@ -202,7 +202,7 @@ class Settings:
     # Casas que se piden en cada consulta de cuotas (misma llamada = mismas horas → comparables)
     oddspapi_books: str = field(default_factory=lambda: os.getenv("ODDSPAPI_BOOKS", "bet365,pinnacle"))
     # Cada cuánto se renueva la lista de partidos de un deporte (1 consulta por deporte)
-    oddspapi_fixtures_ttl_h: float = field(default_factory=lambda: _f("ODDSPAPI_FIXTURES_TTL_H", 12))
+    oddspapi_fixtures_ttl_h: float = field(default_factory=lambda: _f("ODDSPAPI_FIXTURES_TTL_H", 24))
 
     # Modelo
     seasons_history: int = field(default_factory=lambda: _i("SEASONS_HISTORY", 4))
@@ -231,8 +231,8 @@ class Settings:
     moderate_min_prob: float = field(default_factory=lambda: _f("MODERATE_MIN_PROB", 0.40))
     # Nivel 4 · Cuota alta / riesgo controlado: cuota 2,40-3,80 con infravaloración real frente al precio justo limpio
     high_odds_min: float = field(default_factory=lambda: _f("HIGH_ODDS_MIN", 2.40))
-    high_odds_max: float = field(default_factory=lambda: _f("HIGH_ODDS_MAX", 3.80))
-    high_min_ev: float = field(default_factory=lambda: _f("HIGH_MIN_EV", 0.01))
+    high_odds_max: float = field(default_factory=lambda: _f("HIGH_ODDS_MAX", 3.50))
+    high_min_ev: float = field(default_factory=lambda: _f("HIGH_MIN_EV", 0.03))
     # casas VÁLIDAS (mercado completo, margen razonable, misma hora que bet365) sin contar bet365
     min_books: int = field(default_factory=lambda: _i("MIN_BOOKS", 2))
     # Valor esperado por encima de esto = casi seguro un error de datos → 'revisar', apuesta 0
@@ -246,11 +246,20 @@ class Settings:
     max_odds_gap_h: float = field(default_factory=lambda: _f("MAX_ODDS_GAP_H", 6))
     # Cuota de bet365 más vieja que esto → 'verificar' (puede haber cambiado), no 'valor'
     b365_max_age_h: float = field(default_factory=lambda: _f("B365_MAX_AGE_H", 24))
+    # (v8) cuota DIRECTA de bet365 (OddsPapi, football-data) que aún se usa como operable antes que una estimada.
+    # Entre B365_MAX_AGE_H y esto, sirve para todos los niveles salvo Élite (y se pide confirmarla)
+    b365_direct_max_age_h: float = field(default_factory=lambda: _f("B365_DIRECT_MAX_AGE_H", 48))
     # cuota de referencia operable (mejor cuota real de una casa generalista) cuando bet365 no tiene cuota reciente
     ref_max_age_h: float = field(default_factory=lambda: _f("REF_MAX_AGE_H", 12))
-    # bet365 España paga menos que la mejor cuota de otras casas: sin cuota directa de bet365, la cuota operable es la
-    # de referencia con este descuento (5,5 %); el valor, las combinadas y el asistente se calculan sobre ella
-    b365_ref_discount: float = field(default_factory=lambda: _f("B365_REF_DISCOUNT", 0.055))
+    # (v8) sin cuota directa de bet365, la cuota operable es la de referencia × factor calibrado por rango de cuota
+    # (radar/calib.py). B365_REF_DISCOUNT > 0 fuerza un descuento fijo en su lugar (no recomendado)
+    b365_ref_discount: float = field(default_factory=lambda: _f("B365_REF_DISCOUNT", 0.0))
+    # (v8) prudencia en no favoritos y empates: por encima de esta cuota (o en el empate) la probabilidad se encoge
+    # hacia la del mercado sharp y Élite/Cuota alta exigen referencia sharp, acuerdo del modelo y más valor
+    shrink_odds: float = field(default_factory=lambda: _f("SHRINK_ODDS", 2.20))
+    longshot_haircut: float = field(default_factory=lambda: _f("LONGSHOT_HAIRCUT", 0.03))
+    consensus_gap: float = field(default_factory=lambda: _f("CONSENSUS_GAP", 0.03))
+    risky_min_ev: float = field(default_factory=lambda: _f("RISKY_MIN_EV", 0.04))
     ref_stale_h: float = field(default_factory=lambda: _f("REF_STALE_H", 6))  # se marca como cuota vieja
     # stake fijo (fracción de la banca) para lo recomendado a precio justo sin ventaja (sólidas, combinadas sólidas)
     flat_stake_pct: float = field(default_factory=lambda: _f("FLAT_STAKE_PCT", 0.005))
@@ -275,7 +284,7 @@ class Settings:
 
     max_combo_legs: int = field(default_factory=lambda: _i("MAX_COMBO_LEGS", 4))
     combo_min_ev: float = field(default_factory=lambda: _f("COMBO_MIN_EV", 0.02))        # combinada 'valor'
-    combo_solid_min_ev: float = field(default_factory=lambda: _f("COMBO_SOLID_MIN_EV", -0.015))  # combinada 'sólida'
+    combo_solid_min_ev: float = field(default_factory=lambda: _f("COMBO_SOLID_MIN_EV", -0.025))  # combinada 'sólida'
     combo_max_per_league: int = field(default_factory=lambda: _i("COMBO_MAX_PER_LEAGUE", 1))
 
     db_path: Path = field(default_factory=lambda: Path(os.getenv("RADAR_DB", DATA_DIR / "radar.db")))

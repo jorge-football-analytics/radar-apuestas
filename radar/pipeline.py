@@ -19,6 +19,7 @@ from .db import DB
 from .learn import metrics, recalibrate, settle
 from .model.dixon_coles import DCModel, fit, score_matrix
 from .model.elo import TeamElo, TennisElo, surface_of
+from .calib import calibrate as calibrate_b365
 from .model.markets import SHARP, market_probs
 from .sources import espn
 from .sources import football_data as fd
@@ -336,6 +337,8 @@ def analyze(s: Settings, db: DB, ctx: Ctx, now: datetime, absences: dict, weight
     infos = {}
     results = results_by_sport(ctx)
     goal_avg = league_goal_avgs(ctx.fb_hist, now)
+    from .value import OFFSHORE
+    b365_calib = calibrate_b365(db, ctx.fb_hist, now, set(SHARP) | OFFSHORE)
     for m in upcoming.to_dict("records"):
         m["sport"] = m.get("sport") or sport_of(m["league"])
         if m["sport"] not in s.active_sports:
@@ -361,7 +364,8 @@ def analyze(s: Settings, db: DB, ctx: Ctx, now: datetime, absences: dict, weight
         b365 = o[o["bookmaker"] == s.book]
         if not b365.empty and (b365["source"] == "football-data").all():
             notes.append("Cuota de bet365 tomada el martes/viernes: confírmala antes de apostar")
-        context = {"goal_avg": goal_avg.get(m["league"]), "model_total": (info or {}).get("total")}
+        context = {"goal_avg": goal_avg.get(m["league"]), "model_total": (info or {}).get("total"),
+                   "b365_calib": b365_calib}
         cs, ps = evaluate_match(m, o, probs, weights, s, notes, now=now, context=context)
         candidates += cs
         preds += ps

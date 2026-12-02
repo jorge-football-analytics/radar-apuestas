@@ -1,9 +1,10 @@
 """Combinadas por perfil, listas para jugar en bet365 cada jornada.
 
-Perfiles (siempre que haya partidos):
-  segura      → cuota total 1,70-2,20 · patas con probabilidad real ≥ 70 % y el menor margen posible
-  equilibrada → cuota total 2,50-4,00 · patas ≥ 55 %, mezclando deportes y mercados
-  valor       → solo patas con ventaja (valor esperado > 0) y combinada con valor ≥ COMBO_MIN_EV. Solo si existe
+Perfiles (v8, tras 0 de 10 combinadas acertadas entre el 27 y el 29 de noviembre):
+  segura      → exactamente 2 patas de probabilidad real ≥ 72 % en mercados de bajo riesgo (ganador favorito claro,
+                doble oportunidad 1X/X2 o más de 1,5 goles), cuota total 1,40-2,30
+  equilibrada → 2-3 patas de probabilidad ≥ 65 %, cuota total 1,80-3,60
+  valor       → 2-3 patas, todas con ventaja y probabilidad ≥ 50 %, combinada con valor ≥ COMBO_MIN_EV. Solo si existe
 
 Las patas pueden ser de cualquier mercado analizado: ganador, doble oportunidad, más/menos, ambos marcan o hándicap.
 Descorrelación: una pata por partido y como mucho COMBO_MAX_PER_LEAGUE por liga (se relaja a 2 si no hay otra
@@ -11,7 +12,8 @@ forma). Entre partidos distintos la independencia es una buena aproximación: pr
 
 Nivel de cada combinada (honesto: no siempre hay valor):
   valor       → valor esperado ≥ COMBO_MIN_EV y ninguna pata negativa
-  solida      → valor esperado ≥ COMBO_SOLID_MIN_EV (−1,5 %): casi no regala margen
+  solida      → valor esperado ≥ COMBO_SOLID_MIN_EV (−2,5 %): casi no regala margen. Lleva stake fijo pequeño
+                (FLAT_STAKE_PCT) y queda registrada para medir el perfil
   sin_ventaja → jugable, pero bet365 se queda un margen mayor (se muestra cuánto)
   verificar   → alguna pata sin cuota de bet365 todavía: se indica la cuota mínima de cada pata
 """
@@ -30,11 +32,24 @@ from .config import SPORTS, Settings, sport_of
 from .stats import price_line, scouting
 
 PROFILES = {
-    # nombre: (patas, prob. mínima por pata, cuota total mínima, máxima, margen máximo por pata)
-    "segura": ((2, 3), 0.70, 1.70, 2.20, -0.04),
-    "equilibrada": ((2, 4), 0.55, 2.50, 4.00, -0.04),
-    "valor": ((2, 4), 0.40, 1.60, 6.00, 0.0),
+    # nombre: (patas, prob. mínima por pata, cuota total mínima, máxima, valor mínimo por pata)
+    # v8 (tras 0 de 10 combinadas acertadas): menos patas y solo selecciones muy probables
+    "segura": ((2, 2), 0.72, 1.40, 2.30, -0.015),      # exactamente 2 · favorito claro, 1X/X2 o más de 1,5 goles
+    "equilibrada": ((2, 3), 0.65, 1.80, 3.60, -0.015),  # 2-3 patas de ≥ 65 %
+    "valor": ((2, 3), 0.50, 1.60, 5.00, 0.0),          # solo patas con ventaja
 }
+
+
+def low_risk(l: dict) -> bool:
+    """Mercados de bajo riesgo para la Segura: ganador favorito claro, doble oportunidad 1X/X2 o más de 1,5 goles."""
+    m, sel, pt = l["market"], l["selection"], float(l.get("point") or 0)
+    if m in ("1x2", "ml"):
+        return sel in ("H", "A")
+    if m == "dc":
+        return sel in ("1X", "X2")
+    if m == "ou":
+        return sel == "O" and pt <= 1.5 and l.get("sport") == "football"
+    return False
 MK_NAME = {"1x2": "Resultado", "ml": "Ganador", "ou": "Más/menos", "spread": "Hándicap", "btts": "Ambos marcan",
            "dc": "Doble oportunidad"}
 
@@ -122,7 +137,7 @@ def _best_per_match(legs: list[dict], key) -> list[dict]:
 
 
 def _search(pool: list[dict], kmin: int, kmax: int, omin: float, omax: float, max_league: int, s: Settings,
-            diversity: bool = False) -> list[tuple]:
+            diversity: bool = False, prob_first: bool = False) -> list[tuple]:
     found = []
     for k in range(kmin, min(kmax, s.max_combo_legs) + 1):
         for combo in itertools.combinations(pool, k):
@@ -136,7 +151,9 @@ def _search(pool: list[dict], kmin: int, kmax: int, omin: float, omax: float, ma
             p = prod(c["p"] for c in combo)
             ev = p * o - 1
             div = len({c["sport"] for c in combo}) + len({c["market"] for c in combo}) if diversity else 0
-            found.append((ev + 0.004 * div, ev, p, o, combo))
+            # segura/equilibrada: manda la probabilidad conjunta (con el valor de desempate); valor: manda el valor
+            key = (p + 0.5 * ev + 0.002 * div) if prob_first else (ev + 0.004 * div)
+            found.append((key, ev, p, o, combo))
     found.sort(key=lambda x: (x[0], x[2]), reverse=True)
     return found
 
@@ -160,15 +177,18 @@ def build_combos(preds, matches: dict[str, dict], s: Settings, infos: dict | Non
             cand = [l for l in legs if l["priced"] and l["ev"] > 0 and l["p"] >= pmin]
             pool = _best_per_match(cand, key=lambda l: (l["ev"], l["p"]))[:pool_size]
         else:
-            priced = [l for l in legs if l["priced"] and l["p"] >= pmin and l["ev"] >= margin_min]
-            pool = _best_per_match(priced, key=lambda l: (l["ev"], l["p"]))[:pool_size]
+            priced = [l for l in legs if l["priced"] and l["p"] >= pmin and l["ev"] >= margin_min
+                      and (profile != "segura" or low_risk(l))]
+            # la más fiable de cada partido (probabilidad primero, luego valor)
+            pool = _best_per_match(priced, key=lambda l: (l["p"], l["ev"]))[:pool_size]
         found = []
         for max_league in (s.combo_max_per_league, 2):
-            found = _search(pool, kmin, kmax, omin, omax, max_league, s, diversity=profile == "equilibrada")
+            found = _search(pool, kmin, kmax, omin, omax, max_league, s, diversity=profile == "equilibrada",
+                            prob_first=profile != "valor")
             if found:
                 break
         if not found and profile != "valor":  # sin suficientes cuotas de bet365: combinada por confirmar
-            unpriced = [l for l in legs if l["p"] >= pmin]
+            unpriced = [l for l in legs if l["p"] >= pmin and (profile != "segura" or low_risk(l))]
             pool = _best_per_match(unpriced, key=lambda l: (l["priced"], l["p"]))[:pool_size]
             found = _search(pool, kmin, kmax, omin, omax, 2, s)
         used: set = set()

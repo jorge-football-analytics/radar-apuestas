@@ -14,6 +14,7 @@ Todo es defensivo: si la API cambia o falla, el radar sigue funcionando sin esta
 from __future__ import annotations
 
 import calendar
+import math
 import logging
 import time
 from datetime import datetime, timedelta, timezone
@@ -187,12 +188,21 @@ class OddsPapi:
     bet365_odds = match_odds  # nombre antiguo
 
     # ------------------------------------------------------------ carga masiva (v3)
+    def run_cap(self, now: datetime) -> int:
+        """Consultas que puede gastar ESTA ejecución: el cupo del día repartido entre las ejecuciones que quedan
+        (cada 3 h), con un mínimo de 2 (lista de partidos + cuotas). Antes la primera ejecución del día se lo
+        gastaba todo de madrugada y las cuotas de bet365 de las ligas que juegan por la tarde quedaban viejas."""
+        left = self.allowance(now)
+        runs_left = max(1, math.ceil((24 - now.astimezone(timezone.utc).hour) / 3))
+        return min(left, max(2, math.ceil(left / runs_left)))
+
     def fetch_bulk(self, matches: list[dict], now: datetime, books: tuple[str, ...] | None = None,
                    refresh_h: float = 6) -> list[dict]:
-        """bet365 (y, si sobra presupuesto, Pinnacle) para TODOS nuestros partidos de las próximas horas con
+        """bet365 (y, si sobra presupuesto, Pinnacle) para nuestros partidos de las próximas horas con
         /odds-by-tournaments: 1 consulta = una casa en todos los partidos de hasta 5 competiciones.
-        Coste por ejecución: 1 consulta por deporte (lista de partidos, cada 12 h) + 1 por cada 5 competiciones
-        y casa. Las competiciones con más partidos nuestros van primero; se para al agotar el presupuesto del día."""
+        Orden: fútbol, baloncesto, tenis y NFL (dentro, las competiciones con más partidos nuestros). Cada deporte
+        pide su lista de partidos (caché 24 h) e inmediatamente sus cuotas, así un deporte no se queda sin cuotas
+        porque otro gastó el cupo en listas. Se para al llegar al cupo de la ejecución."""
         if not self.enabled or not matches:
             return []
         books = books or tuple(b.strip() for b in self.s.oddspapi_books.split(",") if b.strip())
@@ -203,10 +213,15 @@ class OddsPapi:
             ko = datetime.fromisoformat(m["kickoff"])
             if sp in SPORT_ID and now < ko <= limit:
                 by_sport.setdefault(sp, []).append(m)
+        cap = self.run_cap(now)
+        start = self.db.get(f"oddspapi_today_{now:%Y-%m-%d}", 0)
+        spent = lambda: self.db.get(f"oddspapi_today_{now:%Y-%m-%d}", 0) - start  # noqa: E731
+        can = lambda: spent() < cap and self.allowance(now) >= 1  # noqa: E731
         rows: list[dict] = []
-        plan: list[tuple[int, str, list[int], dict]] = []  # (prioridad, deporte, torneos, mapa fixture→partido)
-        for sp, ms in sorted(by_sport.items(), key=lambda kv: -len(kv[1])):
-            if self.allowance(now) < 1:
+        plans: list[tuple[str, list[int], dict]] = []
+        prio = {"football": 0, "basketball": 1, "tennis": 2, "nfl": 3}
+        for sp, ms in sorted(by_sport.items(), key=lambda kv: (prio.get(kv[0], 9), -len(kv[1]))):
+            if not can():
                 break
             try:
                 fixtures = self.upcoming_fixtures(sp, now)
@@ -215,6 +230,7 @@ class OddsPapi:
                 continue
             fmap: dict[str, tuple[dict, bool]] = {}
             count: dict[int, int] = {}
+            missed = []
             for m in ms:
                 hit = self._match_in(fixtures, m, sp)
                 if hit:
@@ -223,53 +239,76 @@ class OddsPapi:
                     tid = f.get("tournamentId")
                     if tid is not None:
                         count[tid] = count.get(tid, 0) + 1
+                else:
+                    missed.append(m)
             log.info("OddsPapi %s: %d de %d partidos encontrados en %d competiciones", sp, len(fmap), len(ms), len(count))
+            for m in missed[:3]:  # diagnóstico: qué había en OddsPapi a esa hora
+                ko = datetime.fromisoformat(m["kickoff"])
+                near = [f"{f.get('participant1Name')} - {f.get('participant2Name')}" for f in fixtures
+                        if (t := _parse_time(f.get("startTime"), ko.tzinfo or timezone.utc))
+                        and abs((t - ko).total_seconds()) <= 1800][:3]
+                log.info("OddsPapi sin pareja: %s - %s (%s) · a esa hora en OddsPapi: %s", m["home"], m["away"],
+                         m["kickoff"][:16], "; ".join(near) or "nada")
             tids = [t for t, _ in sorted(count.items(), key=lambda kv: -kv[1])]
-            for i in range(0, len(tids), 5):
-                chunk = tids[i:i + 5]
-                plan.append((sum(count[t] for t in chunk), sp, chunk, fmap))
-        plan.sort(key=lambda x: -x[0])
-        for book in books:  # primero bet365 en todo; después la referencia sharp con lo que sobre
-            for _, sp, chunk, fmap in plan:
-                if self.allowance(now) < 1:
-                    log.info("OddsPapi: presupuesto del día agotado")
-                    return rows
-                key = f"op_bulk_{book}_{'-'.join(map(str, chunk))}"
-                last = self.db.get(key)
-                if last and (now - datetime.fromisoformat(last)).total_seconds() < refresh_h * 3600:
-                    continue
-                try:
-                    mmap = self.market_map(sp, now)
-                    data = self._get("/odds-by-tournaments", now, tournamentIds=",".join(map(str, chunk)), bookmaker=book)
-                except (requests.RequestException, ValueError) as e:
-                    log.warning("OddsPapi odds-by-tournaments %s: %s", chunk, e)
-                    continue
-                self.db.set(key, now.isoformat())
-                fixtures = data if isinstance(data, list) else (data or {}).get("data", []) if isinstance(data, dict) else []
-                n = 0
-                for fx in fixtures:
-                    hit = fmap.get(str(fx.get("fixtureId")))
-                    if not hit:
-                        continue
-                    m, swapped = hit
-                    got = parse_match_odds(fx, mmap, m, sp, swapped, self.s.book, now)
-                    rows += got
-                    n += bool(got)
-                log.info("OddsPapi %s %s: cuotas de %d partidos", book, sp, n)
+            chunks = [tids[i:i + 5] for i in range(0, len(tids), 5)]
+            for chunk in chunks:
+                plans.append((sp, chunk, fmap))
+                if books:
+                    rows += self._bulk_chunk(books[0], sp, chunk, fmap, now, refresh_h, can)
+        for book in books[1:]:  # la referencia sharp solo con lo que sobre
+            for sp, chunk, fmap in plans:
+                rows += self._bulk_chunk(book, sp, chunk, fmap, now, refresh_h, can)
+        if not can():
+            log.info("OddsPapi: cupo de esta ejecución agotado (%d consultas; quedan %d hoy)", spent(), self.allowance(now))
+        return rows
+
+    def _bulk_chunk(self, book, sp, chunk, fmap, now, refresh_h, can) -> list[dict]:
+        key = f"op_bulk_{book}_{'-'.join(map(str, chunk))}"
+        last = self.db.get(key)
+        if last and (now - datetime.fromisoformat(last)).total_seconds() < refresh_h * 3600:
+            return []
+        if not can():
+            return []
+        try:
+            mmap = self.market_map(sp, now)
+            data = self._get("/odds-by-tournaments", now, tournamentIds=",".join(map(str, chunk)), bookmaker=book)
+        except (requests.RequestException, ValueError) as e:
+            log.warning("OddsPapi odds-by-tournaments %s: %s", chunk, e)
+            return []
+        self.db.set(key, now.isoformat())
+        fixtures = data if isinstance(data, list) else (data or {}).get("data", []) if isinstance(data, dict) else []
+        rows, n = [], 0
+        for fx in fixtures:
+            hit = fmap.get(str(fx.get("fixtureId")))
+            if not hit:
+                continue
+            m, swapped = hit
+            got = parse_match_odds(fx, mmap, m, sp, swapped, self.s.book, now)
+            rows += got
+            n += bool(got)
+        log.info("OddsPapi %s %s: cuotas de %d partidos", book, sp, n)
         return rows
 
     def _match_in(self, fixtures: list[dict], match: dict, sport: str):
+        """Pareja exacta (los dos nombres coinciden, ±6 h). Si no la hay: un único partido a la misma hora (±20 min)
+        en el que coincide al menos uno de los dos equipos (nombres distintos en cada fuente: «Man City» / «Manchester
+        City FC», «LA Clippers» / «Los Angeles Clippers»)."""
         ko = datetime.fromisoformat(match["kickoff"])
+        loose = []
         for f in fixtures:
             t = _parse_time(f.get("startTime"), ko.tzinfo or timezone.utc)
             if t is None or abs((t - ko).total_seconds()) > 6 * 3600:
                 continue
             p1, p2 = str(f.get("participant1Name") or ""), str(f.get("participant2Name") or "")
-            if self._same(p1, match["home"], sport) and self._same(p2, match["away"], sport):
+            h1, a2 = self._same(p1, match["home"], sport), self._same(p2, match["away"], sport)
+            if h1 and a2:
                 return f, False
-            if self._same(p2, match["home"], sport) and self._same(p1, match["away"], sport):
+            h2, a1 = self._same(p2, match["home"], sport), self._same(p1, match["away"], sport)
+            if h2 and a1:
                 return f, True
-        return None
+            if abs((t - ko).total_seconds()) <= 1200 and (h1 or a2 or h2 or a1):
+                loose.append((f, bool(h2 or a1) and not (h1 or a2)))
+        return loose[0] if len(loose) == 1 else None
 
 
 def parse_match_odds(data, mmap: dict, match: dict, sport: str, swapped: bool, book: str, now: datetime) -> list[dict]:

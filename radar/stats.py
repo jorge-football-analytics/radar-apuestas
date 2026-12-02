@@ -210,7 +210,8 @@ def price_line(p: float, price: float | None, priced: bool, n_books: int | None 
     ev = p * price - 1
     if ref_book:
         need = math.ceil(100 * fair - 1e-9) / 100
-        refp = f" (cuota ref. {_num(ref_price, 2)} en {book_name(ref_book)}, −5,5 %)" if ref_price else \
+        refp = (f" (cuota ref. {_num(ref_price, 2)} en {book_name(ref_book)} × {_num(price / ref_price, 3)}, "
+                f"factor calibrado con el histórico de bet365)") if ref_price else \
             f" (desde {book_name(ref_book)})"
         age = f" La cuota de referencia es de hace {_num(ref_age_h, 0)} h: compruébala." \
             if ref_age_h is not None and ref_age_h > 6 else ""

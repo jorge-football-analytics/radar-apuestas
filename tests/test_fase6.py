@@ -34,21 +34,26 @@ def test_ref_price_best_real_book_with_outlier_guard_and_no_offshore():
     assert ref_price(o3, "ml", "H", 0.0, s, pd.Timestamp(NOW)) is None
 
 
-def test_without_bet365_the_operable_price_is_a_realistic_bet365_estimate():
+def test_without_bet365_the_operable_price_is_a_calibrated_bet365_estimate():
     s = Settings()
-    # Pinnacle: 1,50 / 2,80 → local justo ≈ 1,55. William Hill paga 1,74 → bet365 estimada 1,74 × (1 − 5,5 %) = 1,64
+    # Pinnacle: 1,50 / 2,80 → local justo ≈ 1,54. William Hill paga 1,74 → bet365 estimada 1,74 × 0,982 (tramo
+    # 1,60-2,00 de la curva calibrada) = 1,71
     o = pd.DataFrame(rows("pinnacle", [1.50, 2.80]) + rows("williamhill", [1.74, 2.15]) + rows("unibet_se", [1.69, 2.20])
                      + rows("betsson", [1.70, 2.20]))
     cands, preds = evaluate_match(M, o, None, {}, s, now=NOW)
     h = [c for c in cands if c.selection == "H"][0]
     assert h.price_src == "mercado" and h.ref_book == "williamhill" and h.ref_price == 1.74
-    assert h.odds == 1.64 and h.b365_est == 1.64 and abs(h.ev - (h.p_final * 1.64 - 1)) < 1e-9  # EV sobre la estimación
+    assert h.odds == 1.71 and h.b365_est == 1.71 and abs(h.ev - (h.p_final * 1.71 - 1)) < 1e-9  # EV sobre la estimación
     assert h.tier == "valor" and h.verified == 0 and h.elite == 0 and h.stake > 0  # Telegram solo con bet365 confirmada
-    assert "Cuota ref. mercado 1.74 (William Hill) → bet365 estimada 1.64 (−5.5 %)" in h.reasons
+    assert "Cuota ref. mercado 1.74 (William Hill) → bet365 estimada 1.71 (×0.983 calibrado)" in h.reasons
     pr = [p for p in preds if p["selection"] == "H"][0]
     assert pr["price_src"] == "mercado" and pr["ref_price"] == 1.74 and pr["ref_age_h"] == 0
-    # con la referencia a 1,62 la estimación (1,53) ya no tiene valor: no se recomienda
-    o2 = pd.DataFrame(rows("pinnacle", [1.50, 2.80]) + rows("williamhill", [1.62, 2.30]) + rows("unibet_se", [1.60, 2.30]))
+    # una curva calibrada distinta (de la base) cambia la estimación
+    calib = {"ratio": [0.99, 0.99, 0.95, 0.95, 0.9, 0.9, 0.9]}
+    c3, _ = evaluate_match(M, o, None, {}, s, now=NOW, context={"b365_calib": calib})
+    assert [c for c in c3 if c.selection == "H"][0].odds == round(1.74 * 0.95, 2)
+    # con la referencia a 1,55 la estimación (1,52) ya no tiene valor: no se recomienda
+    o2 = pd.DataFrame(rows("pinnacle", [1.50, 2.80]) + rows("williamhill", [1.55, 2.40]) + rows("unibet_se", [1.53, 2.40]))
     c2, _ = evaluate_match(M, o2, None, {}, s, now=NOW)
     assert all(c.tier not in ("valor", "moderado", "cuota_alta") for c in c2 if c.selection == "H")
 

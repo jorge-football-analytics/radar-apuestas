@@ -21,6 +21,7 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
+from .calib import estimate as calib_estimate, ratio as calib_ratio
 from .config import DEFAULT_WEIGHT, SPORTS, Settings, book_name, sport_of
 from .model.derived import derived_probs
 from .model.markets import GROUPS, SHARP, book_market_ok, label, market_fair_probs, odds_times
@@ -181,6 +182,20 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
     valid: dict = {}
     fair = market_fair_probs(odds, exclude={s.book}, ref_times=b365_time, max_gap_h=s.max_odds_gap_h,
                              max_overround=s.max_overround, exchange_band=s.exchange_overround, valid_books=valid)
+    # (v8) si la cuota de bet365 de un mercado es vieja frente al resto (ninguna referencia a menos de MAX_ODDS_GAP_H),
+    # antes se perdía el mercado entero. Ahora el precio justo sale de las cuotas actuales y esa cuota de bet365 no se
+    # compara con ellas (no es de la misma hora): se usa la estimación calibrada y la de bet365 queda como dato
+    unsynced: set = set()
+    if b365_time:
+        valid_all: dict = {}
+        fair_all = market_fair_probs(odds, exclude={s.book}, max_overround=s.max_overround,
+                                     exchange_band=s.exchange_overround, valid_books=valid_all)
+        for k, v in fair_all.items():
+            if k not in fair:
+                fair[k] = v
+                unsynced.add((k[0], float(k[2])))
+                if (k[0], k[2]) in valid_all:
+                    valid[(k[0], k[2])] = valid_all[(k[0], k[2])]
     # mercados derivados del precio justo (doble oportunidad, más/menos, ambos marcan, hándicap): misma referencia
     # (y mismas casas válidas) que el mercado principal del que salen
     context = context or {}
@@ -203,7 +218,13 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
         is_derived = (market, sel, point) in derived_keys
         p_mod = model_probs.get((market, sel, point)) if model_probs else None
         w = model_weight(sport, market, weights, s) if p_mod is not None else 0.0
-        p = w * p_mod + (1 - w) * p_mkt if p_mod is not None else p_mkt
+        # (v8) no favoritos (cuota justa > SHRINK_ODDS) y empates: el modelo propio no pesa (todo hacia el precio
+        # sharp) y, si no hay casa sharp, el consenso de casas blandas se recorta un LONGSHOT_HAIRCUT
+        risky = sel == "D" or 1 / max(p_mkt, 1e-6) > s.shrink_odds
+        if risky:
+            w = 0.0
+        p_base = p_mkt * (1 - s.longshot_haircut) if risky and n_sharp < 1 else p_mkt
+        p = w * p_mod + (1 - w) * p_base if p_mod is not None else p_base
         preds.append(dict(match_id=match["id"], market=market, selection=sel, point=point,
                           p_model=p_mod, p_market=p_mkt, p_final=p))
         g = odds[(odds["market"] == market) & (odds["selection"] == sel) & (odds["point"] == point)]
@@ -215,16 +236,19 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
             t = b365_time.get((market, point))
             if now_ts is not None and t is not None and pd.notna(t):
                 age_h = (now_ts - t).total_seconds() / 3600
-        stale = age_h is not None and age_h > s.b365_max_age_h
+        # (v8) bet365 directa primero (hasta B365_DIRECT_MAX_AGE_H) siempre que sea de la misma hora que la referencia
+        stale = (age_h is not None and age_h > s.b365_direct_max_age_h) or (market, float(point)) in unsynced
+        aging = age_h is not None and age_h > s.b365_max_age_h
         soft = g.loc[~g["bookmaker"].isin(SHARP) & ~g["bookmaker"].isin(OFFSHORE) & (g["bookmaker"] != s.book), "price"]
         ref = None if (verified and not stale) or is_derived else ref_price(odds, market, sel, point, s, now_ts)
         ref_book = ref_px = ref_age = None
         if verified and not stale:
             price, price_src = float(b365.max()), "bet365"
         elif ref:
-            # cuota operable = estimación realista de bet365 España: la de referencia menos el descuento de margen
+            # cuota operable = estimación de bet365 España: la de referencia × factor calibrado por rango de cuota
             ref_px, ref_book, ref_age = ref["price"], ref["book"], ref["age_h"]
-            price, price_src = round(ref_px * (1 - s.b365_ref_discount), 2), "mercado"
+            factor = (1 - s.b365_ref_discount) if s.b365_ref_discount > 0 else calib_ratio(ref_px, context.get("b365_calib"))
+            price, price_src = round(ref_px * factor, 2), "mercado"
         elif verified:
             price, price_src = float(b365.max()), "bet365_vieja"
         else:
@@ -237,7 +261,7 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
         elif verified:
             b365_est = float(b365.max())
         elif not soft.empty:
-            b365_est = round(float(np.median(soft)) * (1 - s.b365_ref_discount), 2)
+            b365_est = calib_estimate(float(soft.max()), context.get("b365_calib"))
         else:
             b365_est = None
         operable = price_src in ("bet365", "mercado")
@@ -265,26 +289,31 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
                                                        and not goal_line_known) or sport in ("basketball", "nfl"))
         solid_ok = operable or (verified and solid_fresh)  # bet365 de hasta 72 h vale para sólidas sin referencia
         strict_ok = not weak_derived and not goal_guess_now
+        # (v8) consenso para Élite y Cuota alta: referencia sharp y, si hay modelo propio, que no lo contradiga; en no
+        # favoritos y empates, además, un valor mínimo mayor (RISKY_MIN_EV)
+        agree = p_mod is None or p_mod >= p_mkt - s.consensus_gap
+        consensus = n_sharp >= 1 and agree and (not risky or ev >= s.risky_min_ev)
         if ev >= s.min_ev and ok and weak_derived:
             tier = "verificar" if ev <= s.max_ev else "revisar"
         elif ev >= s.min_ev and ok:
             if ev > s.max_ev:
                 tier = "revisar"
-            elif price_src == "bet365" or (price_src == "mercado" and n_sharp >= 1):
+            elif price_src in ("bet365", "mercado") and consensus and not aging:
                 tier = "valor"
-            elif price_src == "mercado":
-                tier = "moderado"  # ventaja frente a un consenso sin casa sharp: solo valor moderado
-            else:
-                tier = "verificar"
+            elif price_src in ("bet365", "mercado") and not risky:
+                tier = "moderado"  # ventaja sin consenso suficiente: solo valor moderado
+            else:  # sin cuota operable: por confirmar; con cuota pero sin consenso en no favorito: no se recomienda
+                tier = "pronostico" if operable else "verificar"
         elif ev > s.max_ev and (operable or verified) and enough:
             tier = "revisar"
-        elif (solid_ok and enough and strict_ok and s.high_odds_min <= price <= s.high_odds_max
-              and s.high_min_ev <= ev <= s.max_ev and p >= 0.25):
+        elif (solid_ok and enough and strict_ok and consensus and sel != "D" and s.high_odds_min <= price <= s.high_odds_max
+              and s.high_min_ev <= ev <= s.max_ev and p >= 0.27):
             tier = "cuota_alta"
         elif (solid_ok and enough and s.solid_min_odds <= price <= s.max_odds and strict_ok and p >= s.solid_min_prob
               and s.solid_min_ev <= ev <= s.max_ev):
             tier = "solida"
-        elif solid_ok and enough and in_range and strict_ok and 0.0 <= ev < s.min_ev and p >= s.moderate_min_prob:
+        elif (solid_ok and enough and in_range and strict_ok and 0.0 <= ev < s.min_ev and p >= s.moderate_min_prob
+              and not risky):
             tier = "moderado"
         else:
             tier = "pronostico"
@@ -304,10 +333,10 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
             reasons.append(f"Sin modelo propio: mercado sin margen {p_mkt:.0%} ({n_books} casas válidas, {ref_txt})")
         bname = book_name(ref_book) if ref_book else ""
         if price_src == "bet365":
-            reasons.append(f"bet365 paga {price:.2f}")
+            reasons.append(f"bet365 paga {price:.2f}" + (f" (cuota de hace {age_h:.0f} h: confírmala)" if aging else ""))
         elif price_src == "mercado":
             reasons.append(f"Cuota ref. mercado {ref_px:.2f} ({bname}) → bet365 estimada {price:.2f} "
-                           f"(−{s.b365_ref_discount * 100:.1f} %)"
+                           f"(×{price / ref_px:.3f} calibrado)"
                            + (f" · cuota de referencia de hace {ref_age:.0f} h" if ref_age and ref_age > s.ref_stale_h else ""))
         elif price_src == "bet365_vieja":
             reasons.append(f"bet365 pagaba {price:.2f} hace {age_h:.0f} h: confírmala")

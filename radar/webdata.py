@@ -86,6 +86,7 @@ def load_dashboard(db_path: str | Path, now: datetime | None = None, since: str 
                        (since,)),
         "metrics": {t: metrics(db, t, since) for t in TRACKED},
         "backtest": db.get("backtest"), "backtest_tennis": db.get("backtest_tennis"), "weights": db.get("weights"),
+        "b365_calib": db.get("b365_calib"),
         "last_run": db.get("last_run"), "credits": db.get("odds_api_remaining"), "fuentes": db.get("fuentes") or {},
         "oddspapi_used": db.get(f"oddspapi_used_{now:%Y-%m}", 0),
         "runs": db.df("SELECT ts, detail FROM runs ORDER BY rowid DESC LIMIT 15"),

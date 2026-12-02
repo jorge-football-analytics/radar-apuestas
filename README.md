@@ -17,7 +17,9 @@ Coste: **0 €**. GitHub Actions lo ejecuta cada 3 horas y Streamlit Community C
 
 **Mercados por partido:** ganador (1X2 o moneyline), doble oportunidad, más/menos (goles o puntos), ambos marcan y hándicap, cada uno con su probabilidad real, cuota justa, cuota de bet365 y valor.
 
-**Cuota operable (v7).** Si bet365 no tiene cuota reciente, el radar no se bloquea: toma la **mejor cuota real** de una casa generalista (William Hill, Unibet, Betsson, 888sport, Marathonbet, DraftKings…) y le aplica un **descuento realista de bet365 España (−5,5 %, `B365_REF_DISCOUNT`)**. El valor esperado, los niveles, las combinadas y el asistente se calculan sobre esa **cuota estimada de bet365** (`bet365 estimada 1,64 · ref. William Hill 1,74`). Si la cuota de referencia tiene más de 6 h (`REF_STALE_H`) se marca con ⏱. Casas offshore y exchanges nunca sirven de referencia operable, y si la mejor cuota supera en más de un 4 % a la segunda se usa la segunda. Telegram sigue avisando solo con bet365 confirmada.
+**Cuota operable (v8).** Primero la cuota **directa de bet365** (OddsPapi y football-data) si es de la misma hora que la referencia del mercado (hasta 48 h; pasadas 24 h ya no puede ser Élite y se pide confirmarla). Si no la hay, la mejor cuota real de una casa generalista (William Hill, Unibet, Betsson, 888sport, Marathonbet, DraftKings…) × un **factor calibrado por rango de cuota** con el histórico real de bet365 frente al resto (`radar/calib.py`: base del radar y football-data, se recalcula cada día y se ve en *Estado y método*). Con los datos de noviembre: ≈ −1,5/−2 % en favoritos, −3 % entre 2,00 y 3,50, −5 % entre 3,50 y 6,00 y −7 % por encima. El valor esperado, los niveles, las combinadas y el asistente se calculan sobre esa **cuota estimada de bet365**. Si la cuota de referencia tiene más de 6 h (`REF_STALE_H`) se marca con ⏱. Casas offshore y exchanges nunca sirven de referencia, y si la mejor cuota supera en más de un 4 % a la segunda se usa la segunda. Telegram sigue avisando solo con bet365 confirmada.
+
+**Prudencia en no favoritos y empates (v8).** Si la cuota justa pasa de 2,20 (`SHRINK_ODDS`) o es un empate, el modelo propio no pesa (todo hacia el precio sharp de Pinnacle/exchange) y, sin casa sharp, el consenso se recorta un 3 % (`LONGSHOT_HAIRCUT`). Élite y Cuota alta exigen referencia sharp, que el modelo no contradiga al mercado (`CONSENSUS_GAP`, 3 puntos) y, en no favoritos, valor ≥ +4 % (`RISKY_MIN_EV`). Cuota alta: 2,40-3,50, nunca empates.
 
 **The Odds API no ofrece bet365 en España.** Se usa para el consenso del mercado y las cuotas de referencia: Pinnacle, Betfair y unas 15 casas más, ahora también en las ligas nacionales de fútbol y con hándicap y totales en NBA y NFL. El presupuesto se reparte solo: cada 6 h las ligas que juegan en las próximas 24 h, una vez al día el resto. La cuota real de bet365 sale de football-data en fútbol y de **OddsPapi** en el resto. El plan gratis de OddsPapi trae 250 consultas al mes, así que el radar solo las gasta en confirmar los mejores candidatos de las próximas 47 h: una consulta por deporte para la lista de partidos (cada 12 h) y una por partido que trae **bet365 y Pinnacle a la vez**, con la misma hora.
 
@@ -26,7 +28,7 @@ Coste: **0 €**. GitHub Actions lo ejecuta cada 3 horas y Streamlit Community C
 Plataforma oscura de análisis (Streamlit), pensada para PC y móvil:
 - **Centro de mando:** las 4 mejores oportunidades del día en tarjetas (escudos, cuota y casa, velocímetro de confianza, probabilidad real frente a mercado y análisis táctico desplegable), la combinada recomendada del día, el resto de recomendaciones (8-15 al día) y la tabla interactiva de toda la jornada con filtros.
 - **Jugadas:** los 4 niveles (💎 Élite, 🛡️ Sólidas, ⚖️ Valor moderado, 🔥 Cuota alta) más Por confirmar y Revisar, con velocímetro de confianza (0-100), barra de probabilidad, cuota justa, stake y calculadora de stake/beneficio.
-- **Combinadas:** tres perfiles cada jornada (Segura 1,70-2,20 · Equilibrada 2,50-4,00 · Valor EV+ cuando hay ventaja), de cualquier mercado, una pata por partido, con el porqué de cada selección y la probabilidad real conjunta frente a la cuota total.
+- **Combinadas:** tres perfiles cada jornada (v8 · Segura: exactamente 2 patas de ≥ 72 % en favorito claro, 1X/X2 o más de 1,5 goles · Equilibrada: 2-3 patas de ≥ 65 % · Valor EV+: 2-3 patas con ventaja), de cualquier mercado, una pata por partido, con el porqué de cada selección y la probabilidad real conjunta frente a la cuota total.
 - **Partidos:** ficha profesional de cada partido con gráficos Plotly (probabilidad real frente al mercado, marcadores más probables o distribución del margen, ataque y defensa, racha de los últimos 5), bajas y lesiones, análisis y todos los mercados con su mejor cuota. Clasificaciones y ranking Elo por superficie en tenis.
 - **Asistente de apuesta (copiloto):** banca, riesgo, deportes, cuota objetivo y fecha límite. El riesgo fija el rango de cuota (bajo 1,40-1,90 · medio 1,90-2,80 · alto 2,80-5,00) y el deslizador lo afina; **el rango se respeta siempre**. Orden de preferencia: cuotas de bet365 confirmadas con valor ≥ 0 → selecciones «por confirmar» con la cuota mínima a la que cogerlas → si nada encaja, lo dice y enseña la alternativa más cercana (nunca una apuesta con valor negativo como opción principal). Devuelve siempre 3 propuestas jugables: Conservadora, Equilibrada y Alto retorno (dentro del rango siempre que lo analizado lo permita; si no, marcada como fuera de rango), con stake (Kelly fraccionado si hay ventaja; 0,5 % a precio justo; 0 si el valor es negativo) y el porqué de cada selección.
 - **Banca por estrategia (Centro de mando y Rendimiento):** evolución de una banca de 100 € apostando el stake recomendado en cada estrategia (Élite, Sólidas, Valor moderado, Cuota alta, Combinada Segura, Equilibrada y Valor EV+), para comparar líneas o ver una sola, con banca actual, beneficio neto, yield y acierto. El radar registra todas sus recomendaciones con su stake en euros (las sólidas sin ventaja, un 0,5 % fijo; las combinadas, una por perfil y día, congelada) y las liquida solo: puedes dejar de apostar semanas y ver al volver si gana dinero.
@@ -53,7 +55,7 @@ Los datos se leen en `radar/webdata.py` (funciones probadas) y se cachean con `@
 
 - **Riesgo:** bajo (prob. ≥ 60 %), medio (40-60 %) o alto (< 40 %).
 - **Seguimiento honesto:** una jugada que sale como «con valor» queda congelada con la cuota, la probabilidad y el stake de ese momento; no se reescribe ni se borra. El CLV solo se mide contra el cierre de Pinnacle.
-- **Combinadas:** Segura, Equilibrada y Valor EV+, siempre en bet365, una pata por partido y, si se puede, una por liga. «Con valor» si la combinada supera el +2 % y todas sus patas tienen valor ≥ 0; «Sólida» si no baja del −1,5 %; «Sin ventaja» si bet365 se queda más margen (se indica); «Por confirmar» si alguna pata aún no tiene cuota de bet365.
+- **Combinadas:** Segura, Equilibrada y Valor EV+, siempre en bet365, una pata por partido y, si se puede, una por liga. «Con valor» si la combinada supera el +2 % y todas sus patas tienen valor ≥ 0; «Sólida» si no baja del −2,5 % (lleva un stake fijo del 0,5 % y queda registrada); «Sin ventaja» si bet365 se queda más margen (se indica); «Por confirmar» si alguna pata aún no tiene cuota de bet365.
 
 En Telegram recibes:
 - las jugadas élite;
@@ -86,16 +88,17 @@ Por eso:
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | Avisos | @BotFather |
 
 **Medir el rendimiento desde una fecha (`METRICS_SINCE`).** Para que la web y el resumen semanal cuenten solo las jugadas del motor nuevo:
-1. GitHub → *Settings → Secrets and variables → Actions → Variables → New repository variable*: nombre `METRICS_SINCE`, valor `AAAA-MM-DD` (p. ej. `2026-11-27`).
-2. Streamlit Community Cloud → tu app → *Settings → Secrets*: añade la línea `METRICS_SINCE = "2026-11-27"` y guarda (la app se reinicia sola).
+1. GitHub → *Settings → Secrets and variables → Actions → Variables → New repository variable*: nombre `METRICS_SINCE`, valor `AAAA-MM-DD`. **Desde la v8: `2026-12-02`** (motor recalibrado; lo anterior queda como historial).
+2. Streamlit Community Cloud → tu app → *Settings → Secrets*: añade la línea `METRICS_SINCE = "2026-12-02"` y guarda (la app se reinicia sola).
 3. En la web, *Rendimiento* permite cambiar a «Todo el historial» o elegir otra fecha sin tocar la configuración.
 
 **Variables opcionales** (pestaña *Variables*):
 - `SPORTS`: por ejemplo `football,tennis` para seguir solo esos deportes.
 - `BANKROLL`, `MIN_EV`, `ALERT_EV` y `ALERT_MAX_DAY`.
 - `MIN_ODDS` / `MAX_ODDS` (1,30 / 2,60), `SOLID_MIN_PROB` (0,65) y `SOLID_MIN_EV` (−0,005).
-- `MODERATE_MIN_PROB` (0,40), `HIGH_ODDS_MIN` / `HIGH_ODDS_MAX` (2,40 / 3,80) y `HIGH_MIN_EV` (0,01).
-- `B365_REF_DISCOUNT` (0,055), `REF_STALE_H` (6), `FLAT_STAKE_PCT` (0,005), `SOLID_MIN_ODDS` (1,20), `REF_MAX_AGE_H` (12: antigüedad máxima de la cuota de referencia), `ODDS_LOOKAHEAD_H` (72),
+- `MODERATE_MIN_PROB` (0,40), `HIGH_ODDS_MIN` / `HIGH_ODDS_MAX` (2,40 / 3,50) y `HIGH_MIN_EV` (0,03).
+- `B365_REF_DISCOUNT` (0 = curva calibrada; un valor > 0 fuerza un descuento fijo), `B365_DIRECT_MAX_AGE_H` (48),
+  `SHRINK_ODDS` (2,20), `LONGSHOT_HAIRCUT` (0,03), `CONSENSUS_GAP` (0,03), `RISKY_MIN_EV` (0,04), `REF_STALE_H` (6), `FLAT_STAKE_PCT` (0,005), `SOLID_MIN_ODDS` (1,20), `REF_MAX_AGE_H` (12: antigüedad máxima de la cuota de referencia), `ODDS_LOOKAHEAD_H` (72),
   `ODDS_API_FOOTBALL` (1) y `ODDS_MARKETS_NBA` / `ODDS_MARKETS_NFL` (`h2h,spreads,totals`).
 
 ### Bajas y lesiones
@@ -135,6 +138,7 @@ radar/
   model/elo.py               tenis, NBA, NFL
   value.py                   valor, riesgo, filtro élite
   combos.py                  combinadas por perfil (segura, equilibrada, valor)
+  calib.py                   curva de conversión a cuota de bet365 por rango de cuota
   stats.py                   forma, racha, local/visitante y cara a cara
   model/derived.py           mercados derivados (doble oportunidad, más/menos, ambos marcan, hándicap)
   webdata.py                 datos de la web (rendimiento, radar del día)

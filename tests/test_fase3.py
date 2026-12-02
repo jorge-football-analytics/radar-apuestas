@@ -247,14 +247,16 @@ def _preds(n=6):
 
 
 def test_three_profiles_with_odds_windows():
-    from radar.combos import build_combos
+    from radar.combos import build_combos, low_risk
 
     preds, matches = _preds()
     combos = build_combos(preds, matches, Settings())
     seg = [c for c in combos if c["risk"] == "segura"]
     eq = [c for c in combos if c["risk"] == "equilibrada"]
-    assert seg and all(1.70 <= c["odds"] <= 2.20 for c in seg)
-    assert eq and all(2.50 <= c["odds"] <= 4.00 for c in eq)
+    assert seg and all(1.40 <= c["odds"] <= 2.30 and len(c["legs"]) == 2 for c in seg)
+    assert all(l["p"] >= 0.72 and low_risk(l) for c in seg for l in c["legs"])
+    assert eq and all(1.80 <= c["odds"] <= 3.60 and 2 <= len(c["legs"]) <= 3 for c in eq)
+    assert all(l["p"] >= 0.65 for c in eq for l in c["legs"])
     assert all(c["tier"] in ("valor", "solida", "sin_ventaja") for c in combos)
     assert not [c for c in combos if c["risk"] == "valor"]  # sin patas con ventaja no se inventa una
 

@@ -157,7 +157,9 @@ def test_combos_only_bet365():
     for c in combos:
         assert len({l["league"] for l in c["legs"]}) == len(c["legs"])
         assert c["prob"] == pytest.approx(np.prod([l["p"] for l in c["legs"]]))
-    assert all(1.70 <= c["odds"] <= 2.20 for c in seg)
+    # v8: la Segura lleva exactamente 2 patas de ≥ 72 % en mercados de bajo riesgo
+    assert all(1.40 <= c["odds"] <= 2.30 and len(c["legs"]) == 2 and min(l["p"] for l in c["legs"]) >= 0.72
+               for c in seg)
 
 
 def test_migrates_old_database(tmp_path):

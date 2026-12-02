@@ -60,7 +60,8 @@ def test_telegram_only_with_sharp_reference():
     soft = pd.DataFrame(rows("bwin", "1x2", [2.0, 3.4, 3.9]) + rows("williamhill", "1x2", [2.0, 3.3, 3.8]) +
                         rows("bet365", "1x2", [2.25, 3.3, 3.3]))
     h = by_sel(evaluate_match(match(), soft, None, {}, Settings(), now=NOW)[0], "H")[0]
-    assert h.tier == "valor" and h.elite == 0  # Élite en la web, pero sin casa sharp no va a Telegram
+    # v8: sin casa sharp no hay consenso suficiente para Élite → valor moderado (y nunca Telegram)
+    assert h.tier == "moderado" and h.elite == 0
     sharp = pd.DataFrame(rows("pinnacle", "1x2", [2.02, 3.5, 4.0]) + rows("bwin", "1x2", [2.0, 3.4, 3.9]) +
                          rows("williamhill", "1x2", [2.0, 3.3, 3.8]) + rows("bet365", "1x2", [2.25, 3.3, 3.3]))
     h = by_sel(evaluate_match(match(), sharp, None, {}, Settings(), now=NOW)[0], "H")[0]

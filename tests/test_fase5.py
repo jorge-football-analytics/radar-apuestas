@@ -32,11 +32,15 @@ def test_moderate_value_tier():
 
 
 def test_high_odds_tier():
-    # visitante: prob. justa ≈ 30 %; bet365 3,45 → +3,8 % a cuota alta (fuera del rango élite 1,30-2,60) → cuota_alta
-    odds = pd.DataFrame(rows("pinnacle", [2.20, 3.50, 3.10]) + rows("bet365", [2.05, 3.30, 3.45]))
+    # visitante: prob. justa sharp ≈ 32 %; bet365 3,40 → ≈ +10 % (v8: cuota alta exige ≥ +4 % y referencia sharp)
+    odds = pd.DataFrame(rows("pinnacle", [2.30, 3.50, 2.90]) + rows("bet365", [2.10, 3.30, 3.40]))
     cands, _ = evaluate_match(M, odds, None, {}, Settings(), now=NOW)
     a = [c for c in cands if c.selection == "A"][0]
-    assert a.tier == "cuota_alta" and 2.40 <= a.odds <= 3.80 and a.ev >= 0.01 and a.elite == 0
+    assert a.tier == "cuota_alta" and 2.40 <= a.odds <= 3.50 and a.ev >= 0.04 and a.elite == 0
+    # +3,8 % ya no basta en un no favorito
+    odds2 = pd.DataFrame(rows("pinnacle", [2.20, 3.50, 3.10]) + rows("bet365", [2.05, 3.30, 3.45]))
+    c2, _ = evaluate_match(M, odds2, None, {}, Settings(), now=NOW)
+    assert all(c.tier not in ("cuota_alta", "valor") for c in c2 if c.selection == "A")
 
 
 def test_no_value_stays_out_of_the_four_levels():

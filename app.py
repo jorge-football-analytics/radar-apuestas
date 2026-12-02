@@ -558,7 +558,8 @@ def odds_label(o: dict) -> str:
 
 
 def price_src_html(o: dict) -> str:
-    disc = f"−{num(s.b365_ref_discount * 100, 1)} %"
+    disc = (f"× {num(o['odds'] / o['ref_price'], 3)} calibrado" if isnum(o.get("ref_price")) and o.get("ref_price")
+            else "calibrado")
     if o["objetivo"]:
         hoy = ""
         if isnum(o.get("cur_odds")) and o.get("cur_book"):
@@ -1208,9 +1209,10 @@ def page_combos():
     cb = webdata.combo_of_day(Cb)
     section("Combinada recomendada del día")
     st.markdown(combo_card(cb, hero_c=True), unsafe_allow_html=True)
-    st.markdown('<p class="hint" style="margin-top:.8rem"><b>Segura</b>: cuota 1,70-2,20 con las selecciones más fiables. '
-                '<b>Equilibrada</b>: 2,50-4,00 mezclando deportes y mercados. <b>Valor EV+</b>: solo cuando hay patas con '
-                'ventaja. La probabilidad conjunta es el producto de las de cada pata. Si una pata no tiene cuota operable, '
+    st.markdown('<p class="hint" style="margin-top:.8rem"><b>Segura</b>: exactamente 2 selecciones de probabilidad real '
+                '≥ 72 % en mercados de bajo riesgo (favorito claro, 1X/X2 o más de 1,5 goles). <b>Equilibrada</b>: 2-3 '
+                'selecciones de ≥ 65 %. <b>Valor EV+</b>: 2-3 patas, todas con ventaja. Las que llevan stake quedan '
+                'registradas (una por perfil y día) y se liquidan solas. La probabilidad conjunta es el producto de las de cada pata. Si una pata no tiene cuota operable, '
                 'sale su cuota mínima (≥).</p>', unsafe_allow_html=True)
     stake_calculator([dict(name=f'{COMBO_NAME.get(r["risk"], r["risk"])} · {COMBO_TIER.get(r["tier"], (r["tier"],))[0]} · '
                                 f'cuota {num(r["odds"])} · {len(json.loads(r["legs"]))} patas', odds=r["odds"], p=r["prob"])
@@ -1564,17 +1566,31 @@ def page_status():
                     f'<th class="l">Detalle</th></tr>{"".join(rows)}</table></div>', unsafe_allow_html=True)
     else:
         empty("El estado de las fuentes aparecerá tras el próximo análisis.")
+    section("Calibración de cuotas bet365", hint="Sin cuota directa de bet365, la cuota operable es la mejor cuota "
+            "real de otra casa × este factor, medido por rango de cuota con el histórico real de bet365 frente al resto "
+            "(base del radar y football-data). En favoritos bet365 apenas se separa de la mejor cuota; en cuotas altas, más.")
+    cal = D.get("b365_calib") or {}
+    from radar.calib import DEFAULT as CAL_DEF, LABELS as CAL_LAB
+    rows_c = [{"Tramo de cuota": lab, "Factor": r, "Equivale a": f"{(r - 1) * 100:+.1f} %".replace(".", ","),
+               "Fuente": src, "Pares en la base": nd, "Pares en el histórico": nh}
+              for lab, r, src, nd, nh in zip(cal.get("labels") or CAL_LAB, cal.get("ratio") or CAL_DEF,
+                                             cal.get("source") or ["defecto"] * len(CAL_DEF),
+                                             cal.get("n_db") or [0] * len(CAL_DEF), cal.get("n_hist") or [0] * len(CAL_DEF))]
+    show_df(pd.DataFrame(rows_c), {"Factor": lambda v: num(v, 3)})
     section("Cómo decide")
     st.markdown(
         '<p class="hint">1. <b>Precio justo limpio</b>: mercado sin margen con casas válidas (mercado completo y margen '
         'creíble). Si hay Pinnacle o exchanges, solo ellos. bet365 nunca entra en su propio consenso.<br>'
-        '2. <b>Cuota operable</b>: la de bet365 si es reciente; si no, la mejor cuota real de una casa generalista '
-        '(William Hill, Unibet, Betsson, 888sport, DraftKings…), con su nombre y la estimación de lo que pagaría bet365. '
-        'Si la mejor supera en más de un 4 % a la segunda, se usa la segunda (cuotas sueltas fuera).<br>'
-        f'3. <b>Élite</b>: la cuota operable supera el precio justo en al menos un {pct(s.min_ev, True)}, cuota '
-        f'{num(s.min_odds)}-{num(s.max_odds)} y referencia sharp. A Telegram solo van las de bet365 confirmada con '
-        f'{pct(s.alert_ev, True)} o más.<br>4. <b>Cuota alta</b>: {num(s.high_odds_min)}-{num(s.high_odds_max)} con '
-        f'{pct(s.high_min_ev, True)} o más. <b>Sólida</b>: probabilidad ≥ {pct(s.solid_min_prob)} a precio justo '
+        f'2. <b>Cuota operable</b>: la de bet365 directa (OddsPapi, football-data) si tiene menos de '
+        f'{num(s.b365_direct_max_age_h, 0)} h; si no, la mejor cuota real de una casa generalista × el factor calibrado '
+        'de bet365 para ese rango de cuota (tabla de arriba). Si la mejor supera en más de un 4 % a la segunda, se usa la '
+        'segunda.<br>'
+        f'3. <b>Élite</b>: valor ≥ {pct(s.min_ev, True)}, cuota {num(s.min_odds)}-{num(s.max_odds)}, referencia sharp y '
+        f'acuerdo del modelo (no más de {pct(s.consensus_gap)} por debajo del mercado). En no favoritos (cuota justa '
+        f'> {num(s.shrink_odds)}) y empates la probabilidad se encoge hacia la del mercado sharp y se exige valor ≥ '
+        f'{pct(s.risky_min_ev, True)}. A Telegram solo van las de bet365 confirmada con {pct(s.alert_ev, True)} o más.'
+        f'<br>4. <b>Cuota alta</b>: {num(s.high_odds_min)}-{num(s.high_odds_max)} (nunca empates) con '
+        f'{pct(max(s.high_min_ev, s.risky_min_ev), True)} o más y el mismo consenso. <b>Sólida</b>: probabilidad ≥ {pct(s.solid_min_prob)} a precio justo '
         f'(cuota desde {num(s.solid_min_odds)}). <b>Valor moderado</b>: valor entre 0 y {pct(s.min_ev, True)}.<br>'
         f'5. <b>Revisar</b>: valor de más del {pct(s.max_ev)}: casi siempre es un error de datos.<br>'
         '6. <b>Seguimiento</b>: lo recomendado queda congelado con su cuota, su casa y su probabilidad. El CLV solo se mide '
