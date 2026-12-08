@@ -260,6 +260,10 @@ class Settings:
     longshot_haircut: float = field(default_factory=lambda: _f("LONGSHOT_HAIRCUT", 0.03))
     consensus_gap: float = field(default_factory=lambda: _f("CONSENSUS_GAP", 0.03))
     risky_min_ev: float = field(default_factory=lambda: _f("RISKY_MIN_EV", 0.04))
+    # (v9) Élite: cuota operable y referencia sharp de las últimas 3 h y de la misma hora (los 4 falsos Élite del 2-7
+    # de diciembre salieron de cuotas viejas). NBA y hándicaps: valor mínimo +4 % para recomendar
+    elite_max_age_h: float = field(default_factory=lambda: _f("ELITE_MAX_AGE_H", 3))
+    hard_min_ev: float = field(default_factory=lambda: _f("HARD_MIN_EV", 0.04))
     ref_stale_h: float = field(default_factory=lambda: _f("REF_STALE_H", 6))  # se marca como cuota vieja
     # stake fijo (fracción de la banca) para lo recomendado a precio justo sin ventaja (sólidas, combinadas sólidas)
     flat_stake_pct: float = field(default_factory=lambda: _f("FLAT_STAKE_PCT", 0.005))

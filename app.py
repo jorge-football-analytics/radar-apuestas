@@ -425,6 +425,14 @@ def show_df(df: pd.DataFrame, fmt: dict | None = None, **k):
     st.dataframe(out, hide_index=True, width="stretch", **k)
 
 
+def bar_range(vals, pad=0.35):
+    """Rango del eje para barras con la etiqueta fuera: deja sitio a los extremos (−100 %, +18,0 %...)."""
+    v = [float(x) for x in vals if isnum(x)] or [0.0]
+    lo, hi = min(min(v), 0.0), max(max(v), 0.0)
+    span = max(hi - lo, 0.05)
+    return [lo - span * pad if lo < 0 else 0, hi + span * pad if hi > 0 else span * 0.1]
+
+
 def chart_layout(fig: go.Figure, h=340, legend=True):
     fig.update_layout(height=h, margin=dict(l=8, r=8, t=28, b=8), paper_bgcolor="rgba(0,0,0,0)",
                       plot_bgcolor="rgba(0,0,0,0)", font=dict(family="Inter, sans-serif", color=C["text"], size=12),
@@ -432,6 +440,7 @@ def chart_layout(fig: go.Figure, h=340, legend=True):
                       hoverlabel=dict(bgcolor=C["panel"], bordercolor=C["line"], font_family="JetBrains Mono"))
     fig.update_xaxes(gridcolor=C["line"], zeroline=False, linecolor=C["line"])
     fig.update_yaxes(gridcolor=C["line"], zeroline=False, linecolor=C["line"])
+    fig.update_traces(cliponaxis=False, selector=dict(type="bar"))  # las etiquetas nunca se cortan
     return fig
 
 
@@ -785,6 +794,7 @@ def _team_bars(stt: dict, home: str, away: str, sport: str) -> go.Figure | None:
                          textposition="outside", hovertemplate="%{x}: %{y:.2f}<extra>" + e(home) + "</extra>"))
     fig.add_trace(go.Bar(name=away, x=cats, y=av, marker_color=C["violet"], text=[num(v, 1) for v in av],
                          textposition="outside", hovertemplate="%{x}: %{y:.2f}<extra>" + e(away) + "</extra>"))
+    fig.update_yaxes(range=[0, max(hv + av + [0.1]) * 1.25])
     fig.update_layout(barmode="group", title=dict(text=f"Ataque y defensa · {unit} por partido", x=0, font=dict(size=13)))
     return fig
 
@@ -964,6 +974,7 @@ def match_detail(mid: str):
             fe = go.Figure(go.Bar(x=[m["home"], m["away"]], y=[info["elo_local"], info["elo_visit"]],
                                   marker_color=[C["blue"], C["violet"]], text=[f'{info["elo_local"]:.0f}', f'{info["elo_visit"]:.0f}'],
                                   textposition="outside"))
+            fe.update_yaxes(range=[0, max(info["elo_local"], info["elo_visit"]) * 1.15])
             fe.update_layout(title=dict(text=f'Elo · superficie: {txt(info.get("superficie"), "")}', x=0, font=dict(size=13)))
             st.plotly_chart(chart_layout(fe, 320, legend=False), width="stretch", config=PLOT_CFG)
         else:
@@ -1040,8 +1051,8 @@ def standings(league: str):
 
 
 # ======================================================================= banca por estrategia
-STRAT_COLORS = {"valor": C["amber"], "solida": C["green"], "moderado": C["cyan"], "cuota_alta": "#FF8A4C", "c_segura": C["blue"], "c_equilibrada": C["violet"], "c_valor": "#FF5CA8"}
-STRAT_DEFAULT = ["valor", "solida", "cuota_alta", "c_segura", "c_equilibrada", "c_valor"]
+STRAT_COLORS = {"global": "#EAF0F6", "valor": C["amber"], "solida": C["green"], "moderado": C["cyan"], "cuota_alta": "#FF8A4C", "c_segura": C["blue"], "c_equilibrada": C["violet"], "c_valor": "#FF5CA8"}
+STRAT_DEFAULT = ["global", "valor", "solida", "moderado", "cuota_alta", "c_segura", "c_equilibrada", "c_valor"]
 
 
 def bank_by_strategy(since: str, key: str, compact: bool = False):
@@ -1049,10 +1060,18 @@ def bank_by_strategy(since: str, key: str, compact: bool = False):
     una sola. El radar registra y liquida solo cada recomendación, apuestes o no."""
     R = since_filter(D["resolved"], since)
     RC = since_filter(D["resolved_combos"], since)
-    curves, summ = webdata.strategy_curves(R, RC, s.bankroll, since, NOW)
+    c0, c1, c2 = st.columns([1.1, 1.1, 2.2])
+    meas = c0.segmented_control("Importe", ["stake", "unit"], default="unit", key=f"{key}_meas",
+                                label_visibility="collapsed",
+                                format_func=lambda m: {"stake": "Stake recomendado (€)", "unit": "1 € por jugada"}[m]) \
+        or "unit"
+    curves, summ = webdata.strategy_curves(R, RC, s.bankroll, since, NOW, mode=meas)
     names = webdata.STRATEGIES
     with_data = [k for k in names if int(summ.loc[summ["clave"] == k, "apuestas"].iloc[0]) > 0]
-    c1, c2 = st.columns([1.1, 2.4])
+    n_ind = int(summ.loc[summ["clave"] == "global", "apuestas"].iloc[0])
+    n_cmb = int(summ.loc[summ["clave"].str.startswith("c_"), "apuestas"].sum())
+    st.markdown(f'<p class="hint">{n_ind} jugadas individuales y {n_cmb} combinadas resueltas'
+                f'{f" desde el {since}" if since else ""}.</p>', unsafe_allow_html=True)
     mode = c1.segmented_control("Vista", ["comparar", "una"], default="comparar", key=f"{key}_mode",
                                 label_visibility="collapsed",
                                 format_func=lambda m: {"comparar": "Comparar estrategias", "una": "Ver una"}[m]) or "comparar"
@@ -1067,7 +1086,8 @@ def bank_by_strategy(since: str, key: str, compact: bool = False):
     for k in sel:
         cv = curves[k]
         fig.add_trace(go.Scatter(x=cv["date"], y=cv["bank"], mode="lines", name=names[k], line=dict(
-            color=STRAT_COLORS.get(k, C["text"]), width=3 if len(sel) == 1 else 2.2, shape="hv"),
+            color=STRAT_COLORS.get(k, C["text"]), width=3.2 if len(sel) == 1 or k == "global" else 2.0, shape="hv",
+            dash="dot" if k == "global" and len(sel) > 1 else None),
             fill="tozeroy" if len(sel) == 1 else None, fillcolor="rgba(255,176,32,.06)",
             hovertemplate=names[k] + "<br>%{x|%d/%m %H:%M}: %{y:.2f} €<extra></extra>"))
     fig.add_hline(y=s.bankroll, line_color=C["mute"], line_width=1, line_dash="dash")
@@ -1093,7 +1113,7 @@ def bank_by_strategy(since: str, key: str, compact: bool = False):
             {"Banca inicial": lambda v: num(v) + " €", "Banca actual": lambda v: num(v) + " €",
              "Beneficio neto": lambda v: f"{v:+.2f} €".replace(".", ","), "Apostado": lambda v: num(v) + " €",
              "Yield": lambda v: pct(v, True), "Acierto": lambda v: pct(v, dec=1)})
-    n = int(sm["apuestas"].sum())
+    n = n_ind + n_cmb
     if n < 20:
         st.markdown(f'<div class="note">{"Aún no hay apuestas resueltas" if n == 0 else f"Solo {n} apuestas resueltas"}'
                     f'{f" desde el {since}" if since else ""}: la gráfica se irá llenando sola. El radar registra en cada '
@@ -1410,7 +1430,8 @@ def backtest_view():
                                             arrayminus=[(r - l) if isnum(l) else 0 for l, r in zip(lo, t["roi"])],
                                             color=C["mute"]),
                                hovertemplate="%{x}: %{y:.1%}<extra></extra>"))
-        fig.update_yaxes(tickformat=".0%")
+        fig.update_yaxes(tickformat=".0%", range=bar_range(list(t["roi"]) + [h for h in hi_ if isnum(h)] +
+                                                           [l for l in lo if isnum(l)], 0.2))
         fig.update_layout(title=dict(text="Rentabilidad por umbral de valor (con intervalo del 95 %)", x=0, font=dict(size=13)))
         st.plotly_chart(chart_layout(fig, 340, legend=False), width="stretch", config=PLOT_CFG)
     with c2:
@@ -1522,8 +1543,8 @@ def page_perf():
                                   marker_color=[C["green"] if v >= 0 else C["red"] for v in b["yield"]],
                                   text=[pct(v, True) for v in b["yield"]], textposition="outside",
                                   hovertemplate="%{y}: %{x:.1%}<extra></extra>"))
-            bf.update_xaxes(tickformat=".0%")
-            bf.update_yaxes(autorange="reversed")
+            bf.update_xaxes(tickformat=".0%", range=bar_range(b["yield"]), zeroline=True, zerolinecolor=C["mute"])
+            bf.update_yaxes(autorange="reversed", automargin=True)
             with cA:
                 st.plotly_chart(chart_layout(bf, max(200, 46 * len(b) + 60), legend=False), width="stretch", config=PLOT_CFG)
             with cB:

@@ -193,10 +193,17 @@ def test_strategy_curves_bank_per_strategy_and_flat_when_empty():
     v = summ.set_index("clave")
     assert v.loc["valor", "apuestas"] == 2 and abs(v.loc["valor", "actual"] - 99.6) < 1e-9
     assert abs(v.loc["valor", "yield_"] - (-0.1)) < 1e-9 and v.loc["valor", "acierto"] == 0.5
-    assert v.loc["moderado", "apuestas"] == 0  # sin stake no cuenta como apuesta
+    assert v.loc["moderado", "apuestas"] == 1 and v.loc["moderado", "staked"] == 0  # v9: cuenta (apuesta de 0 €)
+    assert v.loc["global", "apuestas"] == 4 and abs(v.loc["global", "beneficio"] - (-0.2)) < 1e-9
     assert v.loc["c_segura", "actual"] == 99.5 and v.loc["c_valor", "actual"] == 100.0
     assert list(curves["valor"]["bank"]) == [100.0, 101.6, 99.6]
     assert len(curves["c_valor"]) == 2 and set(curves["c_valor"]["bank"]) == {100.0}  # línea plana, nunca vacía
+    # 1 € por jugada: cuadra con «1 unidad por jugada» (todas las jugadas cuentan igual)
+    R2 = R.assign(odds=[1.80, 2.00, 1.40, 1.50])
+    _, su = webdata.strategy_curves(R2, RC.assign(odds=1.9), 100.0, "2026-11-27", NOW, mode="unit")
+    u = su.set_index("clave")
+    assert u.loc["global", "apuestas"] == 4 and abs(u.loc["global", "beneficio"] - (0.8 - 1 + 0.4 + 0.5)) < 1e-9
+    assert u.loc["moderado", "staked"] == 1 and u.loc["c_segura", "beneficio"] == -1
     curves0, summ0 = webdata.strategy_curves(pd.DataFrame(), pd.DataFrame(), 100.0, "", NOW)
     assert all(len(c) == 2 for c in curves0.values()) and (summ0["actual"] == 100.0).all()
 

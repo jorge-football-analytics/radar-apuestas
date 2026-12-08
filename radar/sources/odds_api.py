@@ -3,6 +3,7 @@ Plan gratis: 500 créditos/mes; /odds cuesta mercados × regiones. /sports y /ev
 from __future__ import annotations
 
 import calendar
+import math
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -34,12 +35,21 @@ class OddsAPI:
         return r.json()
 
     def allowance_now(self, now: datetime) -> int:
-        """Créditos que podemos gastar hoy sin quedarnos sin crédito antes de fin de mes."""
+        """Créditos que podemos gastar hoy: lo que queda del mes (menos la reserva) repartido entre los días que
+        faltan, redondeando hacia arriba. Lo que no se gasta un día se reparte automáticamente entre los siguientes."""
         today = now.strftime("%Y-%m-%d")
         spent = self.db.get(f"oa_spent_{today}", 0)
         remaining = self.db.get("odds_api_remaining", 500) + spent - self.s.odds_reserve
         days_left = calendar.monthrange(now.year, now.month)[1] - now.day + 1
-        return int(max(0, remaining / max(days_left, 1) - spent))
+        return int(max(0, math.ceil(remaining / max(days_left, 1)) - spent))
+
+    def run_budget(self, now: datetime) -> int:
+        """Créditos de ESTA ejecución: el cupo del día repartido entre las ejecuciones que quedan (cada 3 h), con un
+        mínimo de 3 (una liga con 1X2, hándicap y totales). Antes la primera ejecución del día se gastaba todo de
+        madrugada y el resto del día quedaba en «0/1»."""
+        left = self.allowance_now(now)
+        runs_left = max(1, math.ceil((24 - now.astimezone(timezone.utc).hour) / 3))
+        return min(left, max(3, math.ceil(left / runs_left)))
 
     def plan(self) -> list[tuple[str, str, str]]:
         """(liga, clave de The Odds API, mercados) para todo lo que hay que seguir."""
@@ -76,7 +86,9 @@ class OddsAPI:
         if not self.enabled:
             return pd.DataFrame()
         now = now or datetime.now(timezone.utc)
-        budget = self.allowance_now(now)
+        budget = self.run_budget(now)
+        log.info("The Odds API: quedan %s créditos este mes · hoy %s · esta ejecución %s",
+                 self.db.get("odds_api_remaining", "?"), self.allowance_now(now), budget)
         n_regions = len(self.s.odds_regions.split(","))
         cands = []
         for league, key, markets in self.plan():
@@ -100,7 +112,7 @@ class OddsAPI:
         for _, _, _, league, key, markets in cands:
             cost = len(markets.split(",")) * n_regions
             if spent + cost > budget:
-                log.info("Créditos de The Odds API reservados para otros días (hoy %s/%s)", spent, budget)
+                log.info("The Odds API: cupo de esta ejecución usado (%s/%s); el resto queda para las siguientes", spent, budget)
                 break
             try:
                 data = self._get(f"/sports/{key}/odds", regions=self.s.odds_regions, markets=markets, oddsFormat="decimal")

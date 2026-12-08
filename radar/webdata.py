@@ -274,7 +274,9 @@ def daily_picks(pool: pd.DataFrame, now: datetime | None = None, n_min: int = 8,
                   for r in df.itertuples()]
     main = df[df["priced"] & df["tier"].isin(["valor", "cuota_alta", "solida", "moderado"])].copy()
     main["rank_tier"], main["objetivo"] = main["tier"].map(TIER_RANK), False
-    main = main.sort_values(["rank_tier", "conf", "ev"], ascending=[True, False, False])
+    # (v9) a igual nivel, primero lo que mejor ha funcionado: más/menos y cuotas 1,60-2,00
+    main["pref"] = (main["market"] == "ou").astype(int) + main["odds"].between(1.60, 2.00).astype(int)
+    main = main.sort_values(["rank_tier", "pref", "conf", "ev"], ascending=[True, False, False, False])
     out, seen, per_sport = [], set(), {}
     cap = max(4, n_max // max(1, main["sport"].nunique())) if not main.empty else n_max
     for r in main.to_dict("records"):  # una por partido y reparto entre deportes
@@ -372,30 +374,47 @@ def day_table(analysis: pd.DataFrame, now: datetime | None = None, stale_h: floa
 
 
 # ------------------------------------------------------------------ banca por estrategia
-STRATEGIES = {"valor": "💎 Solo Élite", "solida": "🛡️ Sólidas", "moderado": "⚖️ Valor moderado",
+STRATEGIES = {"global": "📊 Global (todas las jugadas)", "valor": "💎 Solo Élite", "solida": "🛡️ Sólidas", "moderado": "⚖️ Valor moderado",
               "cuota_alta": "🔥 Cuota alta", "c_segura": "🧩 Combinada Segura", "c_equilibrada": "🧩 Combinada Equilibrada",
               "c_valor": "🧩 Combinada Valor EV+"}
 
 
 def strategy_curves(resolved: pd.DataFrame, resolved_combos: pd.DataFrame, bankroll: float = 100.0,
-                    since: str = "", now: datetime | None = None) -> tuple[dict, pd.DataFrame]:
-    """Evolución de la banca (€) apostando el stake recomendado en cada estrategia. Devuelve ({clave: DataFrame(date,
-    bank)}, resumen por estrategia con banca inicial y actual, beneficio, yield, acierto y nº de apuestas). Sin
-    apuestas resueltas, cada línea es plana en la banca inicial desde `since` (nunca vacía)."""
+                    since: str = "", now: datetime | None = None, mode: str = "stake") -> tuple[dict, pd.DataFrame]:
+    """Evolución de la banca (€) por estrategia. mode="stake": el stake recomendado de cada jugada (las que se
+    registraron sin stake cuentan como apuesta de 0 €); mode="unit": 1 € por jugada (cuadra con «1 unidad por jugada»
+    del resto de Rendimiento). «global» = todas las jugadas individuales (Élite, sólidas, valor moderado y cuota alta).
+    Devuelve ({clave: DataFrame(date, bank)}, resumen con banca inicial y actual, beneficio, apostado, yield, acierto y
+    nº de apuestas). Sin apuestas resueltas, cada línea es plana en la banca inicial desde `since` (nunca vacía)."""
     now = now or datetime.now(timezone.utc)
     start = pd.Timestamp(since, tz="UTC") if since else None
+    cols = ["t", "stake", "profit", "won", "odds"]
+    empty = pd.DataFrame(columns=cols)
     frames = {}
+
+    def prep(df, tcol):
+        d = df.rename(columns={tcol: "t"}).reindex(columns=cols)
+        if mode == "unit":
+            d["stake"] = 1.0
+            d["profit"] = np.where(d["won"] == 1, d["odds"].astype(float) - 1, -1.0)
+        else:
+            d["stake"] = d["stake"].fillna(0).astype(float)
+            d["profit"] = d["profit"].fillna(0).astype(float)
+        return d
     if resolved is not None and not resolved.empty:
+        ind = resolved[resolved["tier"].isin(["valor", "solida", "moderado", "cuota_alta"])]
+        frames["global"] = prep(ind, "kickoff")
         for t in ("valor", "solida", "moderado", "cuota_alta"):
-            frames[t] = resolved[resolved["tier"] == t][["kickoff", "stake", "profit", "won"]].rename(columns={"kickoff": "t"})
+            frames[t] = prep(ind[ind["tier"] == t], "kickoff")
     if resolved_combos is not None and not resolved_combos.empty:
         for prof in ("segura", "equilibrada", "valor"):
-            frames[f"c_{prof}"] = resolved_combos[resolved_combos["risk"] == prof][["first_kickoff", "stake", "profit", "won"]] \
-                .rename(columns={"first_kickoff": "t"})
+            g = resolved_combos[resolved_combos["risk"] == prof]
+            # combinadas: solo las registradas como apuesta (con stake); en modo unidad, 1 € cada una
+            g = g[g["stake"].fillna(0) > 0] if "stake" in g else g
+            frames[f"c_{prof}"] = prep(g, "first_kickoff")
     curves, rows = {}, []
     for key, name in STRATEGIES.items():
-        df = frames.get(key, pd.DataFrame(columns=["t", "stake", "profit", "won"]))
-        df = df[df["stake"].fillna(0) > 0].copy() if not df.empty else df
+        df = frames.get(key, empty).copy()
         if not df.empty:
             df["t"] = pd.to_datetime(df["t"], utc=True, format="ISO8601", errors="coerce")
             df = df.dropna(subset=["t"]).sort_values("t")
@@ -406,10 +425,10 @@ def strategy_curves(resolved: pd.DataFrame, resolved_combos: pd.DataFrame, bankr
             staked = profit = 0.0
             n, hit = 0, None
         else:
-            bank = bankroll + df["profit"].fillna(0).cumsum()
+            bank = bankroll + df["profit"].cumsum()
             cur = pd.concat([pd.DataFrame({"date": [t0], "bank": [bankroll]}),
                              pd.DataFrame({"date": df["t"].values, "bank": bank.values})], ignore_index=True)
-            staked, profit = float(df["stake"].sum()), float(df["profit"].fillna(0).sum())
+            staked, profit = float(df["stake"].sum()), float(df["profit"].sum())
             n, hit = len(df), float((df["won"] == 1).mean())
         curves[key] = cur
         rows.append(dict(clave=key, estrategia=name, apuestas=n, inicial=bankroll, actual=bankroll + profit,

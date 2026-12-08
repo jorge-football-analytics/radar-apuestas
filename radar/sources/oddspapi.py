@@ -102,7 +102,7 @@ class OddsPapi:
         today = self.db.get(f"oddspapi_today_{now:%Y-%m-%d}", 0)
         left = self.s.oddspapi_monthly - self.s.oddspapi_reserve - used + today
         days_left = calendar.monthrange(now.year, now.month)[1] - now.day + 1
-        return int(max(0, left / max(days_left, 1) - today))
+        return int(max(0, math.ceil(left / max(days_left, 1)) - today))
 
     def _get(self, path: str, now: datetime, min_gap: float = 1.1, **params):
         wait = min_gap - (time.time() - self._last_call)
@@ -214,6 +214,8 @@ class OddsPapi:
             if sp in SPORT_ID and now < ko <= limit:
                 by_sport.setdefault(sp, []).append(m)
         cap = self.run_cap(now)
+        log.info("OddsPapi: %s de %s consultas usadas este mes · hoy quedan %s · esta ejecución %s",
+                 self.db.get(f"oddspapi_used_{self._month(now)}", 0), self.s.oddspapi_monthly, self.allowance(now), cap)
         start = self.db.get(f"oddspapi_today_{now:%Y-%m-%d}", 0)
         spent = lambda: self.db.get(f"oddspapi_today_{now:%Y-%m-%d}", 0) - start  # noqa: E731
         can = lambda: spent() < cap and self.allowance(now) >= 1  # noqa: E731

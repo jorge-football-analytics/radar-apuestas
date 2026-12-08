@@ -186,6 +186,13 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
     # antes se perdía el mercado entero. Ahora el precio justo sale de las cuotas actuales y esa cuota de bet365 no se
     # compara con ellas (no es de la misma hora): se usa la estimación calibrada y la de bet365 queda como dato
     unsynced: set = set()
+    sh = odds[odds["bookmaker"].isin(SHARP)]
+    sharp_time: dict = {}
+    if not sh.empty:
+        tt = odds_times(sh)
+        if tt is not None:
+            for (mk, pt), g in sh.groupby(["market", "point"]):
+                sharp_time[(mk, float(pt))] = tt.loc[g.index].max()
     if b365_time:
         valid_all: dict = {}
         fair_all = market_fair_probs(odds, exclude={s.book}, max_overround=s.max_overround,
@@ -293,12 +300,23 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
         # favoritos y empates, además, un valor mínimo mayor (RISKY_MIN_EV)
         agree = p_mod is None or p_mod >= p_mkt - s.consensus_gap
         consensus = n_sharp >= 1 and agree and (not risky or ev >= s.risky_min_ev)
+        # (v9) Élite solo con la cuota operable y la referencia sharp recientes (≤ ELITE_MAX_AGE_H) y de la misma hora
+        p_age = age_h if price_src == "bet365" else ref_age if price_src == "mercado" else None
+        st_ = sharp_time.get((market, float(point))) or sharp_time.get((base_key[0], 0.0))
+        s_age = (now_ts - st_).total_seconds() / 3600 if now_ts is not None and st_ is not None and pd.notna(st_) else None
+        fresh_elite = now_ts is None or (p_age is not None and s_age is not None and p_age <= s.elite_max_age_h
+                                         and s_age <= s.elite_max_age_h and abs(p_age - s_age) <= s.elite_max_age_h)
+        # (v9) NBA y hándicaps: perdían dinero (−18 % / −14 %). Más valor exigido antes de recomendar nada
+        hard = sport == "basketball" or market == "spread"
+        hard_ok = not hard or ev >= s.hard_min_ev
         if ev >= s.min_ev and ok and weak_derived:
             tier = "verificar" if ev <= s.max_ev else "revisar"
+        elif ev >= s.min_ev and ok and not hard_ok and ev <= s.max_ev:
+            tier = "pronostico"
         elif ev >= s.min_ev and ok:
             if ev > s.max_ev:
                 tier = "revisar"
-            elif price_src in ("bet365", "mercado") and consensus and not aging:
+            elif price_src in ("bet365", "mercado") and consensus and not aging and fresh_elite:
                 tier = "valor"
             elif price_src in ("bet365", "mercado") and not risky:
                 tier = "moderado"  # ventaja sin consenso suficiente: solo valor moderado
@@ -307,19 +325,21 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
         elif ev > s.max_ev and (operable or verified) and enough:
             tier = "revisar"
         elif (solid_ok and enough and strict_ok and consensus and sel != "D" and s.high_odds_min <= price <= s.high_odds_max
-              and s.high_min_ev <= ev <= s.max_ev and p >= 0.27):
+              and s.high_min_ev <= ev <= s.max_ev and p >= 0.27 and hard_ok):
             tier = "cuota_alta"
         elif (solid_ok and enough and s.solid_min_odds <= price <= s.max_odds and strict_ok and p >= s.solid_min_prob
-              and s.solid_min_ev <= ev <= s.max_ev):
+              and s.solid_min_ev <= ev <= s.max_ev and hard_ok):
             tier = "solida"
         elif (solid_ok and enough and in_range and strict_ok and 0.0 <= ev < s.min_ev and p >= s.moderate_min_prob
-              and not risky):
+              and not risky and not hard):
             tier = "moderado"
         else:
             tier = "pronostico"
         elite = int(tier == "valor" and price_src == "bet365" and not is_derived and conf == "alta" and n_sharp >= 1 and ev >= s.alert_ev
                     and p >= s.alert_min_prob and s.alert_odds_min <= price <= s.alert_odds_max)
         score = ev * (1.0 if conf == "alta" else 0.7 if conf == "media" else 0.4) * min(1.0, n_books / 4)
+        # (v9) prioridad a lo que mejor ha funcionado: más/menos y cuotas 1,60-2,00
+        score *= (1.15 if market == "ou" else 1.0) * (1.10 if 1.60 <= price <= 2.00 else 1.0)
         reasons = [f"Probabilidad estimada {p:.0%} → cuota justa {1 / p:.2f}"]
         ref_txt = f"{n_sharp} sharp" if n_sharp else "sin casas sharp"
         if is_derived:
