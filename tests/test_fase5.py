@@ -32,8 +32,8 @@ def test_moderate_value_tier():
 
 
 def test_high_odds_tier():
-    # visitante: prob. justa sharp ≈ 32 %; bet365 3,40 → ≈ +10 % (v8: cuota alta exige ≥ +4 % y referencia sharp)
-    odds = pd.DataFrame(rows("pinnacle", [2.30, 3.50, 2.90]) + rows("bet365", [2.10, 3.30, 3.40]))
+    # visitante: prob. justa sharp ≈ 32 %; bet365 3,30 → ≈ +7 % (v10: más de +8 % va a revisar) (v8: cuota alta exige ≥ +4 % y referencia sharp)
+    odds = pd.DataFrame(rows("pinnacle", [2.30, 3.50, 2.90]) + rows("bet365", [2.10, 3.30, 3.30]))
     cands, _ = evaluate_match(M, odds, None, {}, Settings(), now=NOW)
     a = [c for c in cands if c.selection == "A"][0]
     assert a.tier == "cuota_alta" and 2.40 <= a.odds <= 3.50 and a.ev >= 0.04 and a.elite == 0

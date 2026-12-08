@@ -75,12 +75,12 @@ def test_combo_legs_carry_scouting_reports():
                              kickoff=f"2026-11-28T{12 + i}:00:00+00:00") for i in range(3)}
     preds = pd.DataFrame([dict(match_id=f"m{i}", market="dc", selection="1X", point=0.0, p_final=p, price=o, verified=1,
                                ev=p * o - 1, tier="pronostico", label="x", n_books=3, n_sharp=1, derived=1, weak=0,
-                               b365_age_h=2.0) for i, (p, o) in enumerate([(0.80, 1.24), (0.78, 1.27), (0.76, 1.30)])])
+                               b365_age_h=2.0) for i, (p, o) in enumerate([(0.78, 1.27), (0.76, 1.30), (0.74, 1.33)])])
     infos = {"m0": {"stats": {"local": {"forma": "VVVEV", "racha": "1V"}, "visit": {"forma": "DDDVD", "racha": "1D"}}}}
     tables = {"laliga": [{"equipo": "Local0", "pos": 3, "pts": 30, "pj": 14}, {"equipo": "Visit0", "pos": 17, "pts": 12, "pj": 14}]}
     combos = build_combos(preds, matches, Settings(), infos, tables=tables)
     legs = [l for c in combos for l in c["legs"] if l["match_id"] == "m0"]
     assert legs, combos
     why = " ".join(legs[0]["why"])
-    assert "Local0 es 3º con 30 puntos" in why and "últimos 5: VVVEV" in why and "bet365 paga 1,24" in why
+    assert "Local0 es 3º con 30 puntos" in why and "últimos 5: VVVEV" in why and "bet365 paga 1,27" in why
     assert "Probabilidad real" not in why  # nada de textos robóticos

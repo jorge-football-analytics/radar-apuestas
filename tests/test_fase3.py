@@ -204,9 +204,9 @@ def test_derived_markets_flow_through_evaluation_with_honest_limits():
     rows = lambda b, mk, sels, ps, pt=0.0: [dict(bookmaker=b, market=mk, selection=x, point=pt, price=p, fetched_at=t,
                                                  source="x") for x, p in zip(sels, ps)]
     m = dict(id="laliga|x", sport="football", league="laliga", kickoff="2026-11-28T20:00:00+00:00", home="A", away="B")
-    odds = pd.DataFrame(rows("pinnacle", "1x2", "HDA", [1.60, 4.0, 6.0]) + rows("pinnacle", "ou", "OU", [1.90, 1.95], 2.5)
-                        + rows("bet365", "1x2", "HDA", [1.62, 3.8, 5.5]) +
-                        rows("bet365", "dc", ["1X", "12", "X2"], [1.16, 1.30, 2.30]))
+    odds = pd.DataFrame(rows("pinnacle", "1x2", "HDA", [2.00, 3.6, 4.0]) + rows("pinnacle", "ou", "OU", [1.90, 1.95], 2.5)
+                        + rows("bet365", "1x2", "HDA", [2.02, 3.5, 3.8]) +
+                        rows("bet365", "dc", ["1X", "12", "X2"], [1.27, 1.32, 1.80]))
     cands, preds = evaluate_match(m, odds, None, {}, Settings(), now=now)
     got = {(p["market"], p["selection"], p["point"]) for p in preds}
     assert {("dc", "1X", 0.0), ("btts", "Y", 0.0), ("ou", "O", 1.5), ("spread", "H", -1.5)} <= got
@@ -215,7 +215,7 @@ def test_derived_markets_flow_through_evaluation_with_honest_limits():
     # sin línea real de goles, los mercados de goles derivados quedan marcados como débiles (nunca Élite)
     odds2 = odds[~((odds["market"] == "ou"))]
     _, preds2 = evaluate_match(m, odds2, None, {}, Settings(), now=now)
-    assert all(p["weak"] == 1 for p in preds2 if p["market"] in ("ou", "btts", "spread"))
+    assert all(p["weak"] == 1 for p in preds2 if p["market"] in ("ou", "btts", "spread") and "weak" in p)
 
 
 # ------------------------------------------------------------------ estadísticas

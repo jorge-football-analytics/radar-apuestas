@@ -30,6 +30,7 @@ import pandas as pd
 
 from .config import SPORTS, Settings, sport_of
 from .stats import price_line, scouting
+from .value import off_market, too_short
 
 PROFILES = {
     # nombre: (patas, prob. mínima por pata, cuota total mínima, máxima, valor mínimo por pata)
@@ -38,6 +39,13 @@ PROFILES = {
     "equilibrada": ((2, 3), 0.65, 1.80, 3.60, -0.015),  # 2-3 patas de ≥ 65 %
     "valor": ((2, 3), 0.50, 1.60, 5.00, 0.0),          # solo patas con ventaja
 }
+
+
+# (v10) si un perfil no sale con sus criterios, se monta con las selecciones recomendadas (Élite, Sólida, Moderado):
+# patas, prob. mínima, cuota total mínima y máxima, valor mínimo por pata. Se marcan y no llevan stake
+RECOMMENDED = ("valor", "solida", "moderado")
+FALLBACK = {"segura": ((2, 2), 0.55, 1.50, 3.20, -0.015), "equilibrada": ((2, 3), 0.40, 1.80, 5.00, -0.015),
+            "valor": ((2, 3), 0.35, 1.60, 6.00, 0.0)}
 
 
 def low_risk(l: dict) -> bool:
@@ -111,7 +119,7 @@ def leg_pool(preds, matches: dict, s: Settings, infos: dict | None = None, table
         priced = (bool(r.get("verified")) and (age is None or pd.isna(age) or age <= s.solid_b365_max_age_h)) \
             or src == "mercado"
         price = float(r["price"]) if priced else round(1 / p, 3)
-        if not (1.15 <= price <= s.max_odds):
+        if too_short(p, price, s) or price > s.max_odds or (priced and off_market(r.get("p_market"), price, s)):
             continue
         ev = p * price - 1 if priced else 0.0
         sp = m.get("sport") or sport_of(m["league"])
@@ -191,6 +199,15 @@ def build_combos(preds, matches: dict[str, dict], s: Settings, infos: dict | Non
             unpriced = [l for l in legs if l["p"] >= pmin and (profile != "segura" or low_risk(l))]
             pool = _best_per_match(unpriced, key=lambda l: (l["priced"], l["p"]))[:pool_size]
             found = _search(pool, kmin, kmax, omin, omax, 2, s)
+        relaxed = False
+        if not any(profile != "valor" or _tier(c[4], c[1], s) == "valor" for c in found):
+            (kmin, kmax), pmin, omin, omax, margin_min = FALLBACK[profile]
+            rec = [l for l in legs if l["tier"] in RECOMMENDED and l["priced"] and l["p"] >= pmin
+                   and l["ev"] >= margin_min]
+            pool = _best_per_match(rec, key=lambda l: (l["ev"], l["p"]) if profile == "valor" else (l["p"], l["ev"]))
+            found = _search(pool[:pool_size], kmin, kmax, omin, omax, s.max_combo_legs, s,
+                            prob_first=profile != "valor")
+            relaxed = True
         used: set = set()
         n = 0
         for _, ev, p, o, combo in found:
@@ -203,7 +220,9 @@ def build_combos(preds, matches: dict[str, dict], s: Settings, infos: dict | Non
             f = ev / (o - 1) * s.kelly_fraction * 0.5 if tier == "valor" and o > 1 else 0
             if tier == "solida":  # sin ventaja pero sin regalar margen: stake fijo pequeño para poder medirla
                 f = s.flat_stake_pct
-            legs_out = [{k: v for k, v in c.items()} for c in combo]
+            if relaxed:
+                f = 0
+            legs_out = [dict(c, relaxed=True) if relaxed else dict(c) for c in combo]
             sig = s.book + "|" + profile + "|" + "|".join(sorted(
                 f"{l['match_id']}:{l['market']}:{l['selection']}:{l['point']}" for l in legs_out))
             out.append(dict(tier=tier, risk=profile, bookmaker=s.book, odds=o, prob=p, ev=ev, legs=legs_out,

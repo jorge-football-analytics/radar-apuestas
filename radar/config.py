@@ -190,6 +190,8 @@ class Settings:
     odds_regions: str = field(default_factory=lambda: os.getenv("ODDS_REGIONS", "eu"))
     odds_lookahead_h: int = field(default_factory=lambda: _i("ODDS_LOOKAHEAD_H", 72))
     odds_reserve: int = field(default_factory=lambda: _i("ODDS_RESERVE", 20))
+    # (v10) créditos garantizados en cada ejecución mientras quede saldo por encima de la reserva
+    odds_run_min: int = field(default_factory=lambda: _i("ODDS_RUN_MIN", 3))
     odds_min_refresh_h: float = field(default_factory=lambda: _f("ODDS_MIN_REFRESH_H", 6))
     # Gastar créditos también en ligas de fútbol nacionales (ya tienen bet365 gratis en football-data)
     odds_api_football: bool = field(default_factory=lambda: _b("ODDS_API_FOOTBALL", True))
@@ -222,8 +224,12 @@ class Settings:
     max_odds: float = field(default_factory=lambda: _f("MAX_ODDS", 2.60))
     # Nivel 2 · Sólida: alta probabilidad y bet365 paga al menos el precio justo (sin regalar margen)
     solid_min_prob: float = field(default_factory=lambda: _f("SOLID_MIN_PROB", 0.65))
-    # las sólidas son la base de las combinadas: se admiten favoritos claros desde 1,20
-    solid_min_odds: float = field(default_factory=lambda: _f("SOLID_MIN_ODDS", 1.20))
+    # las sólidas son la base de las combinadas: favoritos claros, nunca por debajo de MIN_SHOW_ODDS
+    solid_min_odds: float = field(default_factory=lambda: _f("SOLID_MIN_ODDS", 1.25))
+    # (v10) suelo de TODO el radar: con cuota justa o cuota operable por debajo, el mercado no se muestra
+    min_show_odds: float = field(default_factory=lambda: _f("MIN_SHOW_ODDS", 1.25))
+    # (v10) si bet365 paga más de este margen sobre el consenso limpio, la cuota está desfasada o mal → 'revisar'
+    max_market_gap: float = field(default_factory=lambda: _f("MAX_B365_GAP", 0.08))
     solid_min_ev: float = field(default_factory=lambda: _f("SOLID_MIN_EV", -0.005))
     # Las sólidas son informativas (no van a Telegram): admiten cuotas de bet365 de hasta 72 h, avisando de la hora
     solid_b365_max_age_h: float = field(default_factory=lambda: _f("SOLID_B365_MAX_AGE_H", 72))

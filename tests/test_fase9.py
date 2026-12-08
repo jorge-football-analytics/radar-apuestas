@@ -39,8 +39,8 @@ def test_nba_and_spreads_need_four_percent():
     c, _ = evaluate_match(NBA, o, None, {}, s, now=NOW)
     h = [x for x in c if x.selection == "H"]
     assert not h or h[0].tier not in ("valor", "moderado", "solida", "cuota_alta")
-    # +6 % sí
-    o2 = pd.DataFrame(rows("pinnacle", [1.80, 2.10], market="ml", sels="HA") + rows("bet365", [2.00, 1.80], market="ml", sels="HA"))
+    # +6,6 % sí (por encima de +8 % sería cuota desfasada)
+    o2 = pd.DataFrame(rows("pinnacle", [1.80, 2.10], market="ml", sels="HA") + rows("bet365", [1.98, 1.80], market="ml", sels="HA"))
     assert tier(evaluate_match(NBA, o2, None, {}, s, now=NOW)[0], "H") == "valor"
 
 

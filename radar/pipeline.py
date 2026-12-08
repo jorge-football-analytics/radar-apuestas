@@ -31,7 +31,7 @@ from .sources.oddspapi import OddsPapi
 from . import tables
 from .stats import match_stats
 from .teams import match_player, match_team, match_us, norm, player_key
-from .value import evaluate_match, model_only
+from .value import evaluate_match, model_only, too_short
 
 log = logging.getLogger("radar")
 TZ = ZoneInfo("Europe/Madrid")
@@ -424,10 +424,12 @@ def persist_combos(db: DB, combos: list[dict], ts: str, now: datetime) -> list[d
     Devuelve las combinadas nuevas que se han guardado (para los avisos)."""
     tz = ZoneInfo("Europe/Madrid")
     today = now.astimezone(tz).date()
-    locked = {r[0] for r in db.conn.execute("SELECT risk, created FROM combos WHERE COALESCE(locked, 0) = 1").fetchall()
-              if pd.Timestamp(r[1]).tz_convert(tz).date() == today} if db.conn.execute(
-        "SELECT 1 FROM combos LIMIT 1").fetchone() else set()
-    kept = [c for c in combos if c["risk"] not in locked]
+    rows = [r for r in db.conn.execute("SELECT risk, created, first_kickoff FROM combos WHERE COALESCE(locked, 0) = 1")
+            if pd.Timestamp(r[1]).tz_convert(tz).date() == today]
+    done = {r[0] for r in rows}                    # perfiles ya registrados hoy (se miden una vez al día)
+    live = {r[0] for r in rows if r[2] > ts}       # ...y cuya combinada aún no ha empezado
+    # (v10) si la combinada del día ya empezó, se publica otra jugable pero sin stake: no entra en el seguimiento
+    kept = [dict(c, stake=0.0) if c["risk"] in done else c for c in combos if c["risk"] not in live]
     with db.tx() as c:
         c.execute("DELETE FROM combos WHERE alerted=0 AND won IS NULL AND first_kickoff > ? AND COALESCE(locked, 0) = 0",
                   (ts,))
@@ -509,6 +511,11 @@ def analysis_rows(preds: pd.DataFrame, matches: dict, now: datetime, s: Settings
         base.update(p_home=mp.get("H"), p_draw=mp.get("D"), p_away=mp.get("A"),
                     n_markets=int(g[["market", "point"]].drop_duplicates().shape[0]))
         if "tier" not in g or g["tier"].isna().all():  # solo modelo (aún sin cuotas)
+            g = g[[not too_short(p, None, s) for p in g["p_final"]]]
+            if g.empty:
+                rows.append({**base, "tier": "sin_datos", "light": "gris",
+                             "recommendation": "Sin mercados con cuota de 1,25 o más"})
+                continue
             r = g[g["market"] == main].sort_values("p_final", ascending=False).head(1)
             r = (r if not r.empty else g.sort_values("p_final", ascending=False).head(1)).iloc[0]
             lab = market_label(r["market"], r["selection"], r["point"], m["home"], m["away"],
@@ -611,7 +618,7 @@ def send_alerts(s: Settings, db: DB, now: datetime, matches: dict, combos: list[
     sent = 0
     today = now.astimezone(TZ).strftime("%Y-%m-%d")
     n_today = db.get(f"alerts_{today}", 0)
-    elite = db.df("SELECT * FROM picks WHERE elite=1 AND alerted=0 AND tier='valor' AND kickoff > ? "
+    elite = db.df("SELECT * FROM picks WHERE elite=1 AND alerted=0 AND active=1 AND tier='valor' AND kickoff > ? "
                   "ORDER BY score DESC", (now.isoformat(),))
     used_matches = set()
     for p in elite.to_dict("records"):
@@ -696,8 +703,8 @@ def run(s: Settings | None = None, now: datetime | None = None, send: bool = Tru
             else "sin partidos próximos publicados (se actualiza martes y viernes por la tarde)"))
     oa = api.fetch(now)
     frames.append(oa)
-    ctx.diag["The Odds API (consenso)"] = dict(ok=api.enabled, filas=len(oa), detalle=(
-        f"{db.get('odds_api_remaining')} créditos restantes" if api.enabled else "sin clave ODDS_API_KEY"))
+    ctx.diag["The Odds API (consenso)"] = dict(ok=api.enabled and not api.failed, filas=len(oa), detalle=(
+        f"{db.get('odds_api_remaining')} créditos restantes · {api.note}" if api.enabled else "sin clave ODDS_API_KEY"))
     # ESPN: próximos partidos de NBA y NFL con hándicap y totales de referencia (gratis)
     for league, v in OTHER.items():
         if v["sport"] in s.active_sports and v.get("espn"):

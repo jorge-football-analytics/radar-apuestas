@@ -11,9 +11,11 @@ import numpy as np
 import pandas as pd
 
 from . import assistant
+from .combos import build_combos, legs_json
 from .config import Settings
 from .db import DB
 from .learn import metrics
+from .value import off_market, too_short
 
 ODDS_BANDS = [(0, 1.30, "< 1,30"), (1.30, 1.60, "1,30-1,60"), (1.60, 2.00, "1,60-2,00"), (2.00, 2.60, "2,00-2,60"),
               (2.60, 99, "> 2,60")]
@@ -102,10 +104,124 @@ def load_dashboard(db_path: str | Path, now: datetime | None = None, since: str 
             d[k] = df[~df["home"].isin(PLACEHOLDER) & ~df["away"].isin(PLACEHOLDER)].reset_index(drop=True)
     if not d["pool"].empty:
         d["pool"] = d["pool"][~d["pool"]["home"].isin(PLACEHOLDER) & ~d["pool"]["away"].isin(PLACEHOLDER)]
-    return d
+    return sanitize(d, s, now)
 
 
 PLACEHOLDER = {"TBD", "TBA", "Por determinar", "", None}
+
+# ------------------------------------------------------------------ (v10) saneamiento de lo que se muestra
+REC_TIERS = ("valor", "solida", "moderado", "cuota_alta")
+LIQUIDITY = {"1x2": 0, "ml": 0, "ou": 1, "dc": 2, "btts": 3, "spread": 4}
+GAP_TEXT = "Revisar: cuota muy por encima del mercado, probablemente desfasada. No apostar"
+
+
+def _key(r: dict) -> tuple:
+    return r.get("match_id"), r.get("market"), r.get("selection"), float(r.get("point") or 0)
+
+
+def _num(x):
+    return None if x is None or (isinstance(x, float) and np.isnan(x)) else x
+
+
+def _drop_short(df: pd.DataFrame, s: Settings, price_col: str, priced) -> pd.DataFrame:
+    keep = [not too_short(_num(r.get("p_final")), _num(r.get(price_col)) if priced(r) else None, s)
+            for r in df.to_dict("records")]
+    return df[np.array(keep, dtype=bool)]
+
+
+def one_per_match(picks: pd.DataFrame) -> pd.DataFrame:
+    """Máximo una selección por partido: primero la que sigue vigente, luego el mejor nivel, el mayor valor y, a valor
+    parecido, el mercado más líquido (1X2/ganador antes que hándicap). Conserva el orden de entrada."""
+    if picks.empty:
+        return picks
+    rank = {"valor": 0, "cuota_alta": 1, "solida": 2, "moderado": 3, "verificar": 4}
+
+    def key(r):
+        off = r.get("locked") == 1 and r.get("active") == 0
+        return (off, rank.get(r.get("tier"), 9), -round(float(_num(r.get("ev")) or 0), 2),
+                LIQUIDITY.get(r.get("market"), 9), -float(_num(r.get("score")) or 0))
+    best: dict = {}
+    for i, r in zip(picks.index, picks.to_dict("records")):
+        if r["match_id"] not in best or key(r) < best[r["match_id"]][0]:
+            best[r["match_id"]] = (key(r), i)
+    return picks[picks.index.isin([i for _, i in best.values()])]
+
+
+def sanitize(d: dict, s: Settings, now: datetime) -> dict:
+    """Aplica al leer las reglas del análisis (también sobre una base escrita por una versión anterior): nada con cuota
+    < 1,25, nada recomendado con la cuota desfasada y nada que «ya no cumple» como recomendación activa."""
+    gap: set = set()
+    off: set = set()
+    market_p: dict = {}
+    sel = d["selections"]
+    if not sel.empty:
+        recs = sel.to_dict("records")
+        market_p = {_key(r): r.get("p_market") for r in recs}
+        gap = {_key(r) for r in recs if r.get("price_src") != "estimada"
+               and off_market(_num(r.get("p_market")), _num(r.get("price")), s)}
+        sel = sel.copy()
+        sel.loc[[_key(r) in gap and r.get("tier") in REC_TIERS for r in recs], "tier"] = "revisar"
+        d["selections"] = _drop_short(sel, s, "price", lambda r: r.get("price_src") != "estimada")
+    picks = d["picks"]
+    if not picks.empty:
+        picks = picks.copy()
+        recs = picks.to_dict("records")
+        off = {_key(r) for r in recs if r.get("locked") == 1 and r.get("active") == 0}
+        bad = [r.get("tier") in REC_TIERS and off_market(
+            _num(market_p.get(_key(r))) or _num(r.get("p_market")), _num(r.get("current_odds")) or r.get("odds"), s)
+            for r in recs]
+        gap |= {_key(r) for r, b in zip(recs, bad) if b}
+        picks.loc[bad, "tier"] = "revisar"
+        d["picks"] = _drop_short(picks, s, "odds", lambda r: True)
+    pool = d["pool"]
+    if not pool.empty:
+        pool = _drop_short(pool, s, "odds", lambda r: bool(r.get("priced", True)))
+        pool = pool[np.array([_key(r) not in gap for r in pool.to_dict("records")], dtype=bool)]
+        d["pool"] = pool.assign(off=[_key(r) in off for r in pool.to_dict("records")])
+    an = d["analysis"]
+    if not an.empty:
+        recs = an.to_dict("records")
+        for r in recs:
+            p = _num(r.get("p_final"))
+            if p is None:
+                continue
+            if too_short(p, _num(r.get("price")) if r.get("price_src") != "estimada" else None, s):
+                r.update({k: None for k in ("market", "selection", "label", "p_final", "price", "b365_odds", "ev",
+                                            "min_odds") if k in r})
+                r.update(tier="sin_datos", light="gris", recommendation="Sin mercados con cuota de 1,25 o más")
+            elif _key(r) in gap and r.get("tier") in REC_TIERS:
+                r.update(tier="revisar", light="rojo", recommendation=GAP_TEXT)
+        d["analysis"] = pd.DataFrame(recs, columns=an.columns)
+    d["combos"] = live_combos(d, s, now, gap | off)
+    return d
+
+
+def live_combos(d: dict, s: Settings, now: datetime, banned: set) -> pd.DataFrame:
+    """Combinadas jugables ahora: las guardadas cuyas patas siguen cumpliendo y, para los perfiles que se queden sin
+    ninguna (ya empezaron o cayó la cuota), otras montadas con las selecciones vigentes (sin stake: no se miden)."""
+    stored = d["combos"]
+    if not stored.empty:
+        ok = [not any(_key(l) in banned or too_short(l.get("p"), l.get("price"), s) for l in json.loads(x))
+              for x in stored["legs"]]
+        stored = stored[np.array(ok, dtype=bool)]
+    sel, matches = d["selections"], d["matches"]
+    have = set(stored["risk"]) if not stored.empty else set()
+    if sel.empty or matches.empty or {"segura", "equilibrada", "valor"} <= have:
+        return stored
+    limit = pd.Timestamp(now) + pd.Timedelta(hours=36)
+    soon = {m["id"]: m for m in matches.to_dict("records") if pd.Timestamp(m["kickoff"]) < limit}
+    legs = sel[sel["match_id"].isin(soon)]
+    legs = legs[np.array([_key(r) not in banned for r in legs.to_dict("records")], dtype=bool)]
+    if legs.empty:
+        return stored
+    extra = [dict(created=now.isoformat(), risk=c["risk"], bookmaker=c["bookmaker"], legs=legs_json(c), odds=c["odds"],
+                  prob=c["prob"], ev=c["ev"], stake=0.0, signature=c["signature"], sports=c["sports"],
+                  first_kickoff=c["first_kickoff"], tier=c["tier"], won=None)
+             for c in build_combos(legs, soon, s, d["info"], tables=d["tables"]) if c["risk"] not in have]
+    if not extra:
+        return stored
+    return pd.DataFrame(extra) if stored.empty else pd.concat([stored, pd.DataFrame(extra)], ignore_index=True)
+
 
 
 # ------------------------------------------------------------------ rendimiento
@@ -268,6 +384,8 @@ def daily_picks(pool: pd.DataFrame, now: datetime | None = None, n_min: int = 8,
     df = pool.copy()
     ko = pd.to_datetime(df["kickoff"], utc=True, format="ISO8601", errors="coerce")
     df = df[(ko > pd.Timestamp(now)) & (ko <= pd.Timestamp(now) + pd.Timedelta(hours=hours))]
+    if "off" in df:  # (v10) lo que «ya no cumple» nunca sale como recomendación activa
+        df = df[~df["off"].fillna(False).astype(bool)]
     if df.empty:
         return pd.DataFrame(columns=cols)
     df["conf"] = [confidence_score(r.p_final, r.ev, r.n_books, r.n_sharp, bool(r.priced), r.b365_age_h, bool(r.derived))
@@ -316,6 +434,19 @@ def combo_of_day(combos: pd.DataFrame) -> dict | None:
     c = combos.assign(_p=combos["tier"].map(pref).fillna(4))
     c = c.sort_values(["_p", "ev", "prob"], ascending=[True, False, False])
     return c.iloc[0].drop(labels="_p").to_dict()
+
+
+def short_rec(tier: str, light: str | None, min_odds, operable: bool) -> str:
+    """Recomendación en pocas letras para que la columna de la tabla se lea entera (la frase larga está en la ficha)."""
+    if tier in ("verificar", "modelo"):
+        return f"Mín. {float(min_odds):.2f}".replace(".", ",") if min_odds else "Confirmar"
+    fixed = {"valor": "Apostar", "cuota_alta": "Apostar", "solida": "Apta combi", "moderado": "Stake bajo",
+             "revisar": "Revisar"}
+    if tier in fixed:
+        return fixed[tier]
+    if not operable:
+        return "Solo info"
+    return "No apostar" if light == "rojo" else "Sin ventaja"
 
 
 def day_table(analysis: pd.DataFrame, now: datetime | None = None, stale_h: float = 6) -> pd.DataFrame:
@@ -368,7 +499,7 @@ def day_table(analysis: pd.DataFrame, now: datetime | None = None, stale_h: floa
                      "Cuota bet365": (f"{float(price):.2f}".replace(".", ",") + (" (est.)" if src == "mercado" else ""))
                      if price and operable else "—", "Referencia": casa,
                      "Valor": f"{ev * 100:+.1f} %".replace(".", ",") if ev is not None else "—", "Confianza": conf,
-                     "Recomendación": g("recommendation") or "Sin cuotas todavía: se analizará en la próxima ejecución",
+                     "Recomendación": short_rec(tier, g("light"), g("min_odds"), operable),
                      "_tier": tier, "_sport": r["sport"], "_kickoff": r["kickoff"]})
     return pd.DataFrame(rows, columns=cols)
 

@@ -79,7 +79,7 @@ def _clean(t=T0, b365=(2.30, 3.4, 3.3)):
 
 def test_value_when_everything_is_coherent():
     now = datetime(2026, 11, 20, 13, tzinfo=timezone.utc)
-    cands, _ = evaluate_match(MATCH, _clean(), None, {}, Settings(), now=now)
+    cands, _ = evaluate_match(MATCH, _clean(), None, {}, Settings(max_market_gap=0.15), now=now)
     v = [c for c in cands if c.tier == "valor"]
     assert len(v) == 1 and v[0].selection == "H" and v[0].stake > 0 and v[0].n_sharp == 1
 
@@ -201,7 +201,7 @@ def test_valor_picks_are_frozen(tmp_path):
     from radar.pipeline import save_picks
 
     db = DB(tmp_path / "p.db")
-    s = Settings()
+    s = Settings(max_market_gap=0.15)  # se prueba el congelado, no el filtro del +8 % (v10)
     now = datetime(2026, 11, 20, 13, tzinfo=timezone.utc)
     cands, _ = evaluate_match(MATCH, _clean(), None, {}, s, now=now)
     save_picks(db, cands, now.isoformat(), now)

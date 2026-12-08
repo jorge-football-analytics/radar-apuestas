@@ -34,7 +34,8 @@ def _reload_radar() -> str:
     sig = str(hash(tuple(sorted((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in root.rglob("*.py")))))
     if getattr(radar, "_code_sig", None) != sig:
         order = ["radar.config", "radar.db", "radar.teams", "radar.model.dixon_coles", "radar.model.markets",
-                 "radar.model.derived", "radar.model.elo", "radar.stats", "radar.tables", "radar.learn", "radar.value",
+                 "radar.model.derived", "radar.model.elo", "radar.stats", "radar.tables", "radar.learn", "radar.calib",
+                 "radar.value",
                  "radar.combos", "radar.assistant", "radar.webdata"]
         loaded_before = {n for n in order if n in sys.modules}
         for name in order:
@@ -433,14 +434,31 @@ def bar_range(vals, pad=0.35):
     return [lo - span * pad if lo < 0 else 0, hi + span * pad if hi > 0 else span * 0.1]
 
 
+def hbar_range(vals):
+    """Eje X de las barras horizontales: sitio para la etiqueta del extremo y un 20 % más a cada lado."""
+    v = [float(x) for x in vals if isnum(x)] or [0.0]
+    lo, hi = min(min(v), 0.0), max(max(v), 0.0)
+    span = max(hi - lo, 0.05)
+    return [lo - span * (0.55 if lo < 0 else 0.2), hi + span * (0.55 if hi > 0 else 0.2)]
+
+
 def chart_layout(fig: go.Figure, h=340, legend=True):
     fig.update_layout(height=h, margin=dict(l=8, r=8, t=28, b=8), paper_bgcolor="rgba(0,0,0,0)",
                       plot_bgcolor="rgba(0,0,0,0)", font=dict(family="Inter, sans-serif", color=C["text"], size=12),
                       legend=dict(orientation="h", y=1.12, x=0, bgcolor="rgba(0,0,0,0)"), showlegend=legend,
                       hoverlabel=dict(bgcolor=C["panel"], bordercolor=C["line"], font_family="JetBrains Mono"))
-    fig.update_xaxes(gridcolor=C["line"], zeroline=False, linecolor=C["line"])
-    fig.update_yaxes(gridcolor=C["line"], zeroline=False, linecolor=C["line"])
+    fig.update_xaxes(gridcolor=C["line"], zeroline=False, linecolor=C["line"], automargin=True)
+    fig.update_yaxes(gridcolor=C["line"], zeroline=False, linecolor=C["line"], automargin=True)
     fig.update_traces(cliponaxis=False, selector=dict(type="bar"))  # las etiquetas nunca se cortan
+    return fig
+
+
+def titled_layout(fig: go.Figure, h=340, legend=True):
+    """Gráfico con título: el título arriba del todo y la leyenda en su propia franja, sin pisarse."""
+    chart_layout(fig, h, legend)
+    fig.update_layout(margin=dict(l=8, r=8, t=66 if legend else 40, b=8),
+                      title=dict(y=0.98, yanchor="top", yref="container"),
+                      legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0))
     return fig
 
 
@@ -551,7 +569,7 @@ def opp_from_pick(r: dict) -> dict:
                 cur_book=None, conf=webdata.confidence_score(p, _v(r, "ev"), nb, sx.get("n_sharp"), priced,
                                                              sx.get("b365_age_h"), bool(sx.get("derived"))),
                 stake=float(_v(r, "stake") or 0), why=[w for w in why if txt(w) != "—"], elite=int(r.get("elite") or 0),
-                off=r.get("locked") == 1 and r.get("active") == 0, cur=_v(r, "current_odds"))
+                off=r.get("locked") == 1 and r.get("active") == 0 and tier != "revisar", cur=_v(r, "current_odds"))
 
 
 def age_chip(age) -> str:
@@ -683,11 +701,13 @@ def combo_card(r: dict, hero_c: bool = False) -> str:
               f'<small>{e(src)}{age_chip(l.get("ref_age_h")) if rb and not unpriced else ""}</small></span></li>')
     implied = 1 / r["odds"] if r["odds"] > 1 else 1
     stake = float(r.get("stake") or 0)
-    if not stake and not pend and r["ev"] >= -0.0005:
+    relaxed = any(l.get("relaxed") for l in legs)
+    if not stake and not pend and not relaxed and r["ev"] >= -0.0005:
         stake = assistant.stake_advice(r["ev"], r["odds"], s.bankroll, s.kelly_fraction, s.max_stake_pct)[0]
     conf = webdata.confidence_score(r["prob"], r["ev"] if not pend else None, 3, 1, not pend)
     return (f'<div class="card{" hero-c" if hero_c else ""}"><div class="card-h"><span class="bdg {t_cls}">{t_txt}</span>'
             f'<span class="bdg b-risk">{COMBO_NAME.get(r["risk"], txt(r["risk"]))}</span>'
+            + ('<span class="bdg b-warn">Criterios ampliados</span>' if relaxed else "") +
             f'<span class="w">{len(legs)} selecciones · empieza {when_nat(r["first_kickoff"])}</span>{gauge(conf)}</div>'
             f'<div class="big4"><div><b class="am">{"≥ " if pend else ""}{num(r["odds"])}</b><span>cuota total</span></div>'
             f'<div><b>{pct(r["prob"], dec=1)}</b><span>prob. real conjunta</span></div>'
@@ -731,10 +751,13 @@ def day_table_widget(key: str):
         empty("Ningún partido con estos filtros.")
         return
     show = T.drop(columns=["_tier", "_sport", "_kickoff"])
-    st.dataframe(show, hide_index=True, width="stretch", height=min(640, 42 + 35 * len(show)), column_config={
+    order = ["Hora", "Partido", "Selección", "Nivel", "Recomendación", "Prob. real", "Cuota bet365", "Valor", "Confianza",
+             "Referencia", "Competición", "Deporte"]
+    st.dataframe(show, hide_index=True, width="stretch", height=min(640, 42 + 35 * len(show)), column_order=order,
+                 column_config={
         "Prob. real": st.column_config.ProgressColumn("Prob. real", format="%.0f%%", min_value=0, max_value=100),
         "Confianza": st.column_config.ProgressColumn("Confianza", format="%d", min_value=0, max_value=100),
-        "Recomendación": st.column_config.TextColumn("Recomendación", width="large"),
+        "Recomendación": st.column_config.TextColumn("Recomendación", width=130),
         "Partido": st.column_config.TextColumn("Partido", width="medium"),
     })
     st.caption("Prob. real: probabilidad sin margen (Pinnacle/exchange o consenso de casas válidas). Cuota: bet365 si está "
@@ -878,6 +901,10 @@ def _prob_fig(m: dict, a: dict | None, sel: pd.DataFrame) -> go.Figure | None:
     for k in keys:
         r = sel[(sel["market"] == main) & (sel["selection"] == k)] if sel is not None and not sel.empty else pd.DataFrame()
         pr = r["price"].iloc[0] if not r.empty and isnum(r["price"].iloc[0]) else None
+        O = D["odds"]
+        if pr is None and not O.empty:  # mercado oculto por cuota < 1,25: la implícita sale de la cuota de bet365
+            q = O[(O["match_id"] == m["id"]) & (O["bookmaker"] == s.book) & (O["market"] == main) & (O["selection"] == k)]
+            pr = q["price"].iloc[0] if not q.empty else None
         impl.append(1 / float(pr) if pr else None)
     fig = go.Figure()
     fig.add_trace(go.Bar(name="Probabilidad real", x=[names[k] for k in keys], y=real, marker_color=C["green"],
@@ -964,12 +991,12 @@ def match_detail(mid: str):
         _margin_fig(a, info, m["league"], m["home"], m["away"]) if m["sport"] in ("basketball", "nfl") else None
     with c1:
         if f1 is not None:
-            st.plotly_chart(chart_layout(f1, 320), width="stretch", config=PLOT_CFG)
+            st.plotly_chart(titled_layout(f1, 320), width="stretch", config=PLOT_CFG)
         else:
             empty("Sin probabilidades todavía para este partido.")
     with c2:
         if f2 is not None:
-            st.plotly_chart(chart_layout(f2, 320, legend=m["sport"] != "football"), width="stretch", config=PLOT_CFG)
+            st.plotly_chart(titled_layout(f2, 320, legend=m["sport"] != "football"), width="stretch", config=PLOT_CFG)
         elif m["sport"] == "tennis" and info.get("elo_local"):
             fe = go.Figure(go.Bar(x=[m["home"], m["away"]], y=[info["elo_local"], info["elo_visit"]],
                                   marker_color=[C["blue"], C["violet"]], text=[f'{info["elo_local"]:.0f}', f'{info["elo_visit"]:.0f}'],
@@ -983,7 +1010,7 @@ def match_detail(mid: str):
     f3, f4 = _team_bars(stt, m["home"], m["away"], m["sport"]), _streak_fig(stt, m["home"], m["away"])
     with c3:
         if f3 is not None:
-            st.plotly_chart(chart_layout(f3, 300), width="stretch", config=PLOT_CFG)
+            st.plotly_chart(titled_layout(f3, 300), width="stretch", config=PLOT_CFG)
         else:
             empty("Sin histórico propio de ataque y defensa para estos equipos (competición sin datos en nuestras fuentes).")
     with c4:
@@ -1154,7 +1181,7 @@ def page_home():
         if cb:
             c1.markdown(combo_card(cb, hero_c=True), unsafe_allow_html=True)
         else:
-            empty("No hay partidos suficientes en las próximas 36 horas para una combinada. Prueba el Asistente.")
+            empty("No hay dos partidos con selecciones válidas para una combinada en las próximas 36 horas. Prueba el Asistente.")
     with c2:
         section("Más recomendaciones", max(0, len(opps) - 4) if len(opps) > 4 else None)
         if len(opps) > 4:
@@ -1173,6 +1200,9 @@ def page_home():
 def page_picks():
     hero("JUGADAS", "Jugadas por nivel", "Élite, cuota alta, sólidas y valor moderado, más las pendientes de confirmar.")
     P = D["picks"]
+    if not P.empty:  # una selección por partido en las recomendaciones; las anomalías se listan todas
+        anomalies = P["tier"] == "revisar"
+        P = pd.concat([webdata.one_per_match(P[~anomalies]), P[anomalies]])
     if P.empty:
         empty("No hay jugadas registradas para los próximos días. El radar se actualiza cada 3 horas.")
         return
@@ -1188,7 +1218,7 @@ def page_picks():
     P = P.sort_values({"calidad": "score", "hora": "kickoff", "prob": "p_final"}.get(order or "calidad", "score"),
                       ascending=(order == "hora"))
     counts = P["tier"].value_counts()
-    rec = P[P["tier"].isin(["valor", "solida", "moderado", "cuota_alta"])]
+    rec = P[P["tier"].isin(["valor", "solida", "moderado", "cuota_alta"]) & ~((P["locked"] == 1) & (P["active"] == 0))]
     stake_calculator([dict(name=f'{TIER.get(r["tier"], (r["tier"],))[0]} · {txt(r["label"])} ({r["home"]} – {r["away"]}) · '
                                 f'{num(r["odds"])}', odds=r["odds"], p=r["p_final"]) for r in rec.to_dict("records")],
                      "calc_p")
@@ -1206,7 +1236,8 @@ def page_picks():
                      "Ninguna selección con ventaja ligera ahora mismo."),
         "verificar": ("El mercado sugiere valor pero no hay cuota operable reciente: apuesta solo si bet365 paga la "
                       "cuota mínima indicada.", "Nada pendiente de confirmar."),
-        "revisar": ("Valor esperado anormalmente alto: casi siempre es una cuota mal publicada. Nunca se apuesta.",
+        "revisar": (f"Valor anormalmente alto o cuota más de un {pct(s.max_market_gap)} por encima del consenso: casi "
+                    "siempre es una cuota desfasada o mal publicada. Nunca se apuesta.",
                     "Ninguna anomalía detectada."),
     }
     for tab, tier in zip(tabs, tier_list):
@@ -1224,7 +1255,7 @@ def page_combos():
     hero("COMBINADAS", "Combinadas listas para jugar", "Tres perfiles cada jornada, con el porqué de cada selección.")
     Cb = D["combos"]
     if Cb.empty:
-        empty("No hay partidos suficientes en las próximas 36 horas para montar combinadas. Prueba el Asistente.")
+        empty("No hay dos partidos con selecciones válidas (cuota ≥ 1,25) en las próximas 36 horas. Prueba el Asistente.")
         return
     cb = webdata.combo_of_day(Cb)
     section("Combinada recomendada del día")
@@ -1233,7 +1264,8 @@ def page_combos():
                 '≥ 72 % en mercados de bajo riesgo (favorito claro, 1X/X2 o más de 1,5 goles). <b>Equilibrada</b>: 2-3 '
                 'selecciones de ≥ 65 %. <b>Valor EV+</b>: 2-3 patas, todas con ventaja. Las que llevan stake quedan '
                 'registradas (una por perfil y día) y se liquidan solas. La probabilidad conjunta es el producto de las de cada pata. Si una pata no tiene cuota operable, '
-                'sale su cuota mínima (≥).</p>', unsafe_allow_html=True)
+                'sale su cuota mínima (≥). <b>Criterios ampliados</b>: no había patas para el perfil y se monta con '
+                'las selecciones recomendadas, sin stake.</p>', unsafe_allow_html=True)
     stake_calculator([dict(name=f'{COMBO_NAME.get(r["risk"], r["risk"])} · {COMBO_TIER.get(r["tier"], (r["tier"],))[0]} · '
                                 f'cuota {num(r["odds"])} · {len(json.loads(r["legs"]))} patas', odds=r["odds"], p=r["prob"])
                       for r in Cb.to_dict("records")], "calc_c")
@@ -1543,7 +1575,7 @@ def page_perf():
                                   marker_color=[C["green"] if v >= 0 else C["red"] for v in b["yield"]],
                                   text=[pct(v, True) for v in b["yield"]], textposition="outside",
                                   hovertemplate="%{y}: %{x:.1%}<extra></extra>"))
-            bf.update_xaxes(tickformat=".0%", range=bar_range(b["yield"]), zeroline=True, zerolinecolor=C["mute"])
+            bf.update_xaxes(tickformat=".0%", range=hbar_range(b["yield"]), zeroline=True, zerolinecolor=C["mute"])
             bf.update_yaxes(autorange="reversed", automargin=True)
             with cA:
                 st.plotly_chart(chart_layout(bf, max(200, 46 * len(b) + 60), legend=False), width="stretch", config=PLOT_CFG)
@@ -1610,6 +1642,8 @@ def page_status():
         f'acuerdo del modelo (no más de {pct(s.consensus_gap)} por debajo del mercado). En no favoritos (cuota justa '
         f'> {num(s.shrink_odds)}) y empates la probabilidad se encoge hacia la del mercado sharp y se exige valor ≥ '
         f'{pct(s.risky_min_ev, True)}. A Telegram solo van las de bet365 confirmada con {pct(s.alert_ev, True)} o más.'
+        f' No se muestra ningún mercado con cuota justa u ofrecida por debajo de {num(s.min_show_odds)}; una cuota más '
+        f'de un {pct(s.max_market_gap)} por encima del consenso va a «Revisar».'
         f'<br>4. <b>Cuota alta</b>: {num(s.high_odds_min)}-{num(s.high_odds_max)} (nunca empates) con '
         f'{pct(max(s.high_min_ev, s.risky_min_ev), True)} o más y el mismo consenso. <b>Sólida</b>: probabilidad ≥ {pct(s.solid_min_prob)} a precio justo '
         f'(cuota desde {num(s.solid_min_odds)}). <b>Valor moderado</b>: valor entre 0 y {pct(s.min_ev, True)}.<br>'

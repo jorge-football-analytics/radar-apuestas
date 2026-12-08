@@ -58,12 +58,12 @@ def test_odds_outside_range_are_never_recommended():
 
 def test_telegram_only_with_sharp_reference():
     soft = pd.DataFrame(rows("bwin", "1x2", [2.0, 3.4, 3.9]) + rows("williamhill", "1x2", [2.0, 3.3, 3.8]) +
-                        rows("bet365", "1x2", [2.25, 3.3, 3.3]))
+                        rows("bet365", "1x2", [2.22, 3.3, 3.3]))
     h = by_sel(evaluate_match(match(), soft, None, {}, Settings(), now=NOW)[0], "H")[0]
     # v8: sin casa sharp no hay consenso suficiente para Élite → valor moderado (y nunca Telegram)
     assert h.tier == "moderado" and h.elite == 0
     sharp = pd.DataFrame(rows("pinnacle", "1x2", [2.02, 3.5, 4.0]) + rows("bwin", "1x2", [2.0, 3.4, 3.9]) +
-                         rows("williamhill", "1x2", [2.0, 3.3, 3.8]) + rows("bet365", "1x2", [2.25, 3.3, 3.3]))
+                         rows("williamhill", "1x2", [2.0, 3.3, 3.8]) + rows("bet365", "1x2", [2.22, 3.3, 3.3]))
     h = by_sel(evaluate_match(match(), sharp, None, {}, Settings(), now=NOW)[0], "H")[0]
     assert h.tier == "valor" and h.elite == 1 and h.n_sharp == 1
 
@@ -99,7 +99,9 @@ def test_combos_decorrelated_and_honest_joint_probability():
         assert c["prob"] == pytest.approx(np.prod([l["p"] for l in c["legs"]]))
         assert c["odds"] == pytest.approx(np.prod([l["price"] for l in c["legs"]]))
         assert all(l["why"] for l in c["legs"])  # cada pata explica su porqué
-        if c["tier"] == "valor":
+        if c["legs"][0].get("relaxed"):  # v10: montada con criterios ampliados, sin stake
+            assert c["stake"] == 0
+        elif c["tier"] == "valor":
             assert c["ev"] >= s.combo_min_ev and all(l["ev"] >= 0 for l in c["legs"]) and c["stake"] > 0
         elif c["tier"] == "solida":  # stake fijo pequeño (se registra y se mide aunque no haya ventaja)
             assert c["stake"] == pytest.approx(s.flat_stake_pct * s.bankroll)
@@ -114,7 +116,7 @@ def test_analysis_rows_cover_every_match_with_light_and_recommendation():
     s = Settings()
     cases = {
         "elite": pd.DataFrame(rows("pinnacle", "1x2", [2.02, 3.5, 4.0]) + rows("bwin", "1x2", [2.0, 3.4, 3.9]) +
-                              rows("bet365", "1x2", [2.25, 3.3, 3.3])),
+                              rows("bet365", "1x2", [2.22, 3.3, 3.3])),
         "solida": pd.DataFrame(rows("pinnacle", "1x2", [1.40, 4.9, 9.0]) + rows("bet365", "1x2", [1.43, 4.5, 7.5])),
         "margen": pd.DataFrame(rows("pinnacle", "1x2", [2.10, 3.4, 3.8]) + rows("bet365", "1x2", [2.10, 3.25, 3.6])),
         "caro": pd.DataFrame(rows("pinnacle", "1x2", [2.10, 3.4, 3.8]) + rows("bet365", "1x2", [1.92, 3.2, 3.5])),

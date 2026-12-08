@@ -35,7 +35,7 @@ def test_ref_price_best_real_book_with_outlier_guard_and_no_offshore():
 
 
 def test_without_bet365_the_operable_price_is_a_calibrated_bet365_estimate():
-    s = Settings()
+    s = Settings(max_market_gap=0.15)  # aquí se prueba la calibración, no el filtro del +8 % (v10)
     # Pinnacle: 1,50 / 2,80 → local justo ≈ 1,54. William Hill paga 1,74 → bet365 estimada 1,74 × 0,982 (tramo
     # 1,60-2,00 de la curva calibrada) = 1,71
     o = pd.DataFrame(rows("pinnacle", [1.50, 2.80]) + rows("williamhill", [1.74, 2.15]) + rows("unibet_se", [1.69, 2.20])

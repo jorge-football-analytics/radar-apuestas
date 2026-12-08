@@ -20,6 +20,7 @@ BASE = "https://api.the-odds-api.com/v4"
 class OddsAPI:
     def __init__(self, s: Settings, db: DB):
         self.s, self.db = s, db
+        self.note, self.failed = "", False  # resumen de la última consulta (para la página Estado)
 
     @property
     def enabled(self) -> bool:
@@ -82,19 +83,14 @@ class OddsAPI:
         limit = now + timedelta(hours=self.s.odds_lookahead_h)
         return [e for e in evs if now < datetime.fromisoformat(e["commence_time"].replace("Z", "+00:00")) <= limit]
 
-    def fetch(self, now: datetime | None = None) -> pd.DataFrame:
-        if not self.enabled:
-            return pd.DataFrame()
-        now = now or datetime.now(timezone.utc)
-        budget = self.run_budget(now)
-        log.info("The Odds API: quedan %s créditos este mes · hoy %s · esta ejecución %s",
-                 self.db.get("odds_api_remaining", "?"), self.allowance_now(now), budget)
-        n_regions = len(self.s.odds_regions.split(","))
-        cands = []
+    def candidates(self, now: datetime, forced: bool = False) -> list[tuple]:
+        """Ligas a consultar, por prioridad: juegan en 24 h, sin pedir en 24 h, principales, la que antes empieza.
+        forced: ignora los plazos de refresco (salvo la última hora) y mira solo las ligas que juegan en 24 h."""
+        out = []
         for league, key, markets in self.plan():
             last = self.db.get(f"odds_refresh_{league}")
             age_h = (now - datetime.fromisoformat(last)).total_seconds() / 3600 if last else 1e9
-            if age_h < self.s.odds_min_refresh_h:
+            if age_h < (1 if forced else self.s.odds_min_refresh_h):
                 continue
             evs = self.upcoming_events(key, now)  # gratis
             if not evs:
@@ -102,24 +98,41 @@ class OddsAPI:
             first = min(e["commence_time"] for e in evs)
             to_first = (datetime.fromisoformat(first.replace("Z", "+00:00")) - now).total_seconds() / 3600
             # el presupuesto se gasta donde importa: cada 6 h si la liga juega en las próximas 24 h, si no una vez al día
-            if to_first > 24 and age_h < 24:
+            if to_first > 24 and (forced or age_h < 24):
                 continue
-            # prioridad: lo que no se ha pedido en las últimas 24 h, luego las ligas principales, luego lo que antes empieza
             prio = FOOTBALL.get(league, {}).get("tier", 1)
-            cands.append((age_h < 24, prio, first, league, key, markets))
-        cands.sort()
-        rows, spent = [], 0
-        for _, _, _, league, key, markets in cands:
+            out.append((to_first > 24, age_h < 24, prio, first, league, key, markets))
+        return sorted(out)
+
+    def fetch(self, now: datetime | None = None) -> pd.DataFrame:
+        if not self.enabled:
+            return pd.DataFrame()
+        now = now or datetime.now(timezone.utc)
+        usable = int(max(0, self.db.get("odds_api_remaining", 500) - self.s.odds_reserve))
+        # (v10) aunque el cupo del día esté gastado, cada ejecución dispone de ODDS_RUN_MIN créditos: lo que se
+        # adelanta hoy se descuenta solo del reparto de los días siguientes y la reserva del mes no se toca
+        budget = min(usable, max(self.run_budget(now), self.s.odds_run_min))
+        log.info("The Odds API: quedan %s créditos este mes · hoy %s · esta ejecución %s",
+                 self.db.get("odds_api_remaining", "?"), self.allowance_now(now), budget)
+        if budget <= 0:
+            self.note = f"saldo en la reserva de {self.s.odds_reserve} créditos: no se consulta"
+            return pd.DataFrame()
+        n_regions = len(self.s.odds_regions.split(","))
+        cands = self.candidates(now) or self.candidates(now, forced=True)
+        rows, spent, asked, errors = [], 0, [], 0
+        for *_, league, key, markets in cands:
             cost = len(markets.split(",")) * n_regions
-            if spent + cost > budget:
-                log.info("The Odds API: cupo de esta ejecución usado (%s/%s); el resto queda para las siguientes", spent, budget)
-                break
+            # la primera liga se pide siempre (nunca consenso a 0 habiendo saldo); el resto, si cabe en el cupo
+            if cost > usable - spent or (asked and spent + cost > budget):
+                continue
             try:
                 data = self._get(f"/sports/{key}/odds", regions=self.s.odds_regions, markets=markets, oddsFormat="decimal")
             except requests.RequestException as e:
                 log.warning("odds %s: %s", league, e)
+                errors += 1
                 continue
             spent += cost
+            asked.append(league)
             # /odds devuelve TODOS los partidos de la liga (también los de dentro de 2 semanas). Solo guardamos los de
             # la ventana: lo de más allá se quedaría viejo en la base y contaminaría el consenso días después.
             limit = now + timedelta(hours=self.s.odds_lookahead_h)
@@ -128,6 +141,10 @@ class OddsAPI:
             self.db.set(f"odds_refresh_{league}", now.isoformat())
         today = now.strftime("%Y-%m-%d")
         self.db.set(f"oa_spent_{today}", self.db.get(f"oa_spent_{today}", 0) + spent)
+        self.failed = bool(errors) and not asked
+        self.note = (f"{len(asked)} ligas consultadas ({spent} créditos)" if asked else
+                     f"la consulta falló en {errors} ligas" if errors else
+                     "ninguna liga pendiente de refrescar con partidos en 24 h")
         return pd.DataFrame(rows)
 
     def fetch_scores(self, league: str) -> list[dict]:

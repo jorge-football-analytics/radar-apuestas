@@ -76,6 +76,20 @@ def min_odds_for(tier: str, p: float, s: Settings) -> float:
     return math.ceil(need * 100 - 1e-9) / 100
 
 
+def too_short(p, price, s: Settings) -> bool:
+    """(v10) Mercado irrelevante: la cuota justa o la cuota ofrecida no llegan a MIN_SHOW_ODDS (1,25)."""
+    if p is not None and not pd.isna(p) and p > 0 and 1 / p < s.min_show_odds - 1e-9:
+        return True
+    return price is not None and not pd.isna(price) and float(price) < s.min_show_odds - 1e-9
+
+
+def off_market(p_mkt, price, s: Settings) -> bool:
+    """(v10) La cuota supera en más de MAX_B365_GAP (8 %) al precio justo del consenso: desfasada o mal publicada."""
+    if p_mkt is None or price is None or pd.isna(p_mkt) or pd.isna(price):
+        return False
+    return float(p_mkt) * float(price) - 1 > s.max_market_gap + 1e-9
+
+
 def risk_of(p: float) -> str:
     return "bajo" if p >= 0.60 else "medio" if p >= 0.40 else "alto"
 
@@ -263,6 +277,9 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
                 continue
             # estimación de lo que pagaría una casa 'blanda' como bet365 (mercado derivado sin cuotas: precio justo)
             price, price_src = (float(np.median(soft)) if not soft.empty else round(1 / max(p_mkt, 1e-6), 3)), "estimada"
+        # (v10) cuota < 1,25: queda la probabilidad (para calibrar) pero sin nivel: no se muestra en ningún sitio
+        if too_short(p, price, s):
+            continue
         if price_src in ("bet365", "mercado"):
             b365_est = price
         elif verified:
@@ -335,6 +352,9 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
             tier = "moderado"
         else:
             tier = "pronostico"
+        stale_quote = price_src != "estimada" and off_market(p_mkt, price, s)
+        if stale_quote and tier in ("valor", "solida", "moderado", "cuota_alta"):
+            tier = "revisar"
         elite = int(tier == "valor" and price_src == "bet365" and not is_derived and conf == "alta" and n_sharp >= 1 and ev >= s.alert_ev
                     and p >= s.alert_min_prob and s.alert_odds_min <= price <= s.alert_odds_max)
         score = ev * (1.0 if conf == "alta" else 0.7 if conf == "media" else 0.4) * min(1.0, n_books / 4)
@@ -369,7 +389,9 @@ def evaluate_match(match: dict, odds: pd.DataFrame, model_probs: dict | None, we
             reasons.append("Referencia débil para este mercado (sin casa sharp o sin línea de goles del mercado): "
                            "confírmalo antes de apostar")
         if tier == "revisar":
-            reasons.append(f"Valor esperado {ev:+.0%} demasiado alto: casi seguro es un error de datos. No apostar")
+            reasons.append(f"La cuota supera en un {p_mkt * price - 1:.0%} al consenso del mercado: probablemente está "
+                           f"desfasada. No apostar" if stale_quote and ev <= s.max_ev else
+                           f"Valor esperado {ev:+.0%} demasiado alto: casi seguro es un error de datos. No apostar")
         if tier == "moderado":
             reasons.append("Valor moderado: ventaja ligera frente al precio justo limpio")
         if tier == "cuota_alta":
@@ -414,7 +436,7 @@ def model_only(match: dict, probs: dict, s: Settings, notes: list[str] | None = 
     unit = SPORTS[sport]["unidad"]
     preds = [dict(match_id=match["id"], market=m, selection=sel, point=pt, p_model=p, p_market=None, p_final=p)
              for (m, sel, pt), p in probs.items()]
-    main = {k: v for k, v in probs.items() if k[0] in ("1x2", "ml")}
+    main = {k: v for k, v in probs.items() if k[0] in ("1x2", "ml") and not too_short(v, None, s)}
     if not main:
         return [], preds
     (market, sel, point), p = max(main.items(), key=lambda kv: kv[1])
