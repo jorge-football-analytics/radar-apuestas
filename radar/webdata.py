@@ -13,13 +13,13 @@ import pandas as pd
 from . import assistant
 from .combos import build_combos, legs_json
 from .config import Settings
-from .db import DB
+from .db import DB, TRACKED_TIERS
 from .learn import metrics
 from .value import off_market, too_short
 
 ODDS_BANDS = [(0, 1.30, "< 1,30"), (1.30, 1.60, "1,30-1,60"), (1.60, 2.00, "1,60-2,00"), (2.00, 2.60, "2,00-2,60"),
               (2.60, 99, "> 2,60")]
-TRACKED = ("valor", "solida", "moderado", "cuota_alta")
+TRACKED = TRACKED_TIERS
 TIER_NAMES = {"valor": "Élite", "solida": "Sólidas", "moderado": "Valor moderado", "cuota_alta": "Cuota alta"}
 
 
@@ -69,7 +69,8 @@ def load_dashboard(db_path: str | Path, now: datetime | None = None, since: str 
                         "ORDER BY ev DESC", (nowi, s.book)),
         "resolved": db.df(f"SELECT * FROM picks WHERE won IN (0,1) AND tier IN ('{tracked}') AND ({OPERABLE}) "
                           "AND COALESCE(shown_at, created) >= ? ORDER BY kickoff", (s.book, since)),
-        "resolved_combos": db.df("SELECT * FROM combos WHERE won IN (0,1) AND created >= ? ORDER BY first_kickoff",
+        "resolved_combos": db.df("SELECT * FROM combos WHERE won IN (0,1) AND created >= ? AND "
+                                 "COALESCE(tier, '') != 'verificar' ORDER BY first_kickoff",
                                  (since,)),
         "selections": db.df("SELECT s.* FROM selections s JOIN matches m ON m.id=s.match_id WHERE m.status='pendiente' "
                             "AND m.kickoff > ?", (nowi,)) if _has(db, "selections") else pd.DataFrame(),
@@ -82,7 +83,7 @@ def load_dashboard(db_path: str | Path, now: datetime | None = None, since: str 
             "SELECT i.match_id, i.info FROM match_info i JOIN matches m ON m.id=i.match_id WHERE m.kickoff > ?",
             (nowi,)).fetchall()},
         "pool": assistant.pool_from_db(db, now, s.book, s.min_ev, s.solid_min_prob, s.solid_min_ev,
-                                       s.solid_b365_max_age_h),
+                                       s.b365_confirm_max_age_h),
         "calib": db.df("SELECT p.p_final, p.won, m.sport, m.kickoff FROM predictions p JOIN matches m "
                        "ON m.id=p.match_id WHERE p.won IN (0,1) AND p.p_market IS NOT NULL AND m.kickoff >= ?",
                        (since,)),
@@ -151,15 +152,24 @@ def sanitize(d: dict, s: Settings, now: datetime) -> dict:
     """Aplica al leer las reglas del análisis (también sobre una base escrita por una versión anterior): nada con cuota
     < 1,25, nada recomendado con la cuota desfasada y nada que «ya no cumple» como recomendación activa."""
     gap: set = set()
+    old: set = set()
     off: set = set()
     market_p: dict = {}
     sel = d["selections"]
     if not sel.empty:
         recs = sel.to_dict("records")
         market_p = {_key(r): r.get("p_market") for r in recs}
-        gap = {_key(r) for r in recs if r.get("price_src") != "estimada"
+        gap = {_key(r) for r in recs if r.get("price_src") not in ("estimada", "mercado", "bet365_vieja")
                and off_market(_num(r.get("p_market")), _num(r.get("price")), s)}
+        # (v11) cuotas que eran recientes al analizar y ya tienen más de B365_CONFIRM_MAX_AGE_H horas
+        old = {_key(r) for r, a in zip(recs, assistant.quote_age_h(sel, now))
+               if r.get("price_src") == "bet365" and a > s.b365_confirm_max_age_h}
         sel = sel.copy()
+        aged = [_key(r) in old for r in recs]
+        sel.loc[aged, "price_src"] = "bet365_vieja"
+        if "verified" in sel:
+            sel.loc[aged, "verified"] = 0
+        sel.loc[[a and r.get("tier") in REC_TIERS for a, r in zip(aged, recs)], "tier"] = "verificar"
         sel.loc[[_key(r) in gap and r.get("tier") in REC_TIERS for r in recs], "tier"] = "revisar"
         d["selections"] = _drop_short(sel, s, "price", lambda r: r.get("price_src") != "estimada")
     picks = d["picks"]
@@ -191,8 +201,13 @@ def sanitize(d: dict, s: Settings, now: datetime) -> dict:
                 r.update(tier="sin_datos", light="gris", recommendation="Sin mercados con cuota de 1,25 o más")
             elif _key(r) in gap and r.get("tier") in REC_TIERS:
                 r.update(tier="revisar", light="rojo", recommendation=GAP_TEXT)
+            elif _key(r) in old:
+                r.update(price_src="bet365_vieja", b365_odds=None)
+                if r.get("tier") in REC_TIERS:
+                    r.update(tier="verificar", light="ambar", recommendation="Cuota objetivo: la de bet365 ya no es "
+                             + f"reciente; apostar solo a {1 / p:.2f} o más".replace(".", ","))
         d["analysis"] = pd.DataFrame(recs, columns=an.columns)
-    d["combos"] = live_combos(d, s, now, gap | off)
+    d["combos"] = live_combos(d, s, now, gap | off | old)
     return d
 
 
@@ -410,6 +425,9 @@ def daily_picks(pool: pd.DataFrame, now: datetime | None = None, n_min: int = 8,
         rest = df[~df["match_id"].isin(seen) & (df["p_final"] >= 0.55) & (df["tier"] != "revisar")].copy()
         rest["objetivo"] = True
         rest["cur_odds"] = rest["odds"].where(rest["priced"])
+        if {"price_src", "b365_est"} <= set(rest.columns):  # sin cuota confirmada: la estimación de bet365 de hoy
+            rest["cur_odds"] = rest["cur_odds"].where(rest["priced"],
+                                                      rest["b365_est"].where(rest["price_src"] == "mercado"))
         rest["rank_tier"] = TIER_RANK["objetivo"]
         rest["min_odds"] = (100 / rest["p_final"]).map(lambda x: int(-(-x // 1)) / 100)  # justo, redondeo arriba
         # a la cuota indicada el valor es ≥ 0: si la cuota operable ya la paga, se usa esa
@@ -445,7 +463,7 @@ def short_rec(tier: str, light: str | None, min_odds, operable: bool) -> str:
     if tier in fixed:
         return fixed[tier]
     if not operable:
-        return "Solo info"
+        return f"Mín. {float(min_odds):.2f}".replace(".", ",") if min_odds else "Solo info"
     return "No apostar" if light == "rojo" else "Sin ventaja"
 
 
@@ -460,7 +478,7 @@ def day_table(analysis: pd.DataFrame, now: datetime | None = None, stale_h: floa
     if analysis is None or analysis.empty:
         return pd.DataFrame(columns=cols)
     names = {"valor": "💎 Élite", "cuota_alta": "🔥 Cuota alta", "solida": "🛡️ Sólida", "moderado": "⚖️ Moderado",
-             "verificar": "🎯 Por confirmar", "revisar": "⚠️ Revisar", "pronostico": "· Sin ventaja",
+             "verificar": "🎯 Cuota objetivo", "revisar": "⚠️ Revisar", "pronostico": "· Sin ventaja",
              "modelo": "· Sin cuotas", "sin_datos": "· Sin datos"}
     tz = __import__("zoneinfo").ZoneInfo("Europe/Madrid")
     rows = []
@@ -474,8 +492,8 @@ def day_table(analysis: pd.DataFrame, now: datetime | None = None, stale_h: floa
         src, price = g("price_src"), g("price")
         if price is None and g("b365_odds") is not None:
             price, src = g("b365_odds"), "bet365"
-        operable = src in ("bet365", "mercado")
-        if src == "bet365":
+        operable = src == "bet365" and g("tier") != "revisar"   # solo bet365 confirmada
+        if operable:
             casa = "bet365 (confirmada)"
         elif src == "mercado":
             age = g("ref_age_h")
@@ -497,7 +515,7 @@ def day_table(analysis: pd.DataFrame, now: datetime | None = None, stale_h: floa
                      "Partido": f'{r["home"]} – {r["away"]}', "Selección": g("label") or "Sin selección todavía",
                      "Nivel": names.get(tier, tier), "Prob. real": round(p * 100, 1) if p is not None else 0.0,
                      "Cuota bet365": (f"{float(price):.2f}".replace(".", ",") + (" (est.)" if src == "mercado" else ""))
-                     if price and operable else "—", "Referencia": casa,
+                     if price and src in ("bet365", "mercado") else "—", "Referencia": casa,
                      "Valor": f"{ev * 100:+.1f} %".replace(".", ",") if ev is not None else "—", "Confianza": conf,
                      "Recomendación": short_rec(tier, g("light"), g("min_odds"), operable),
                      "_tier": tier, "_sport": r["sport"], "_kickoff": r["kickoff"]})

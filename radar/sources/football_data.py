@@ -143,7 +143,8 @@ def tidy_history(raw: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_fixtures(cache_h: float = 3) -> pd.DataFrame:
-    """Próximos partidos con cuotas de bet365 y Pinnacle (se actualiza martes y viernes)."""
+    """Próximos partidos con cuotas de bet365 y Pinnacle (se actualiza martes y viernes).
+    OJO: son cuotas de apertura. Solo sirven de calendario y calibración; value.drop_static las excluye del análisis."""
     frames = []
     content = _get(f"{BASE}/fixtures.csv", RAW_DIR / "fixtures.csv", max_age_h=cache_h)
     if content:

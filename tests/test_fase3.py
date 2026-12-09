@@ -202,7 +202,7 @@ def test_derived_markets_flow_through_evaluation_with_honest_limits():
     now = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
     t = now.isoformat()
     rows = lambda b, mk, sels, ps, pt=0.0: [dict(bookmaker=b, market=mk, selection=x, point=pt, price=p, fetched_at=t,
-                                                 source="x") for x, p in zip(sels, ps)]
+                                                 source="oddspapi") for x, p in zip(sels, ps)]
     m = dict(id="laliga|x", sport="football", league="laliga", kickoff="2026-11-28T20:00:00+00:00", home="A", away="B")
     odds = pd.DataFrame(rows("pinnacle", "1x2", "HDA", [2.00, 3.6, 4.0]) + rows("pinnacle", "ou", "OU", [1.90, 1.95], 2.5)
                         + rows("bet365", "1x2", "HDA", [2.02, 3.5, 3.8]) +

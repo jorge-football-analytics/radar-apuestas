@@ -86,6 +86,12 @@ MIGRATIONS = {
 }
 
 
+# niveles que se registran, se liquidan y salen en la gráfica; el resto (cuota objetivo incluida) nunca
+TRACKED_TIERS = ("valor", "solida", "moderado", "cuota_alta")
+TRACKED_SQL = "('" + "','".join(TRACKED_TIERS) + "')"
+DEMOTE = "tier='verificar', stake=0, elite=0, locked=0, verified=0"
+
+
 class DB:
     def __init__(self, path: Path | str):
         self.path = Path(path)
@@ -117,7 +123,25 @@ class DB:
                               "ELSE updated END WHERE fetched_at IS NULL")
             self.conn.execute("UPDATE picks SET locked=1, shown_at=COALESCE(shown_at, created) WHERE tier='valor'")
             self.set("schema_version", 3)
+        if self.get("schema_version", 1) < 4:
+            self._demote_unbettable()
+            self.set("schema_version", 4)
         self.conn.commit()
+
+    def _demote_unbettable(self) -> None:
+        """v11: lo pendiente de liquidar que se registró con una cuota de football-data o estimada desde otra casa pasa
+        a cuota objetivo (nadie pudo apostarlo a ese precio). Lo ya liquidado no se toca."""
+        static = ("SELECT 1 FROM odds o WHERE o.match_id={m} AND o.bookmaker='bet365' AND o.market={k} AND "
+                  "o.selection={s} AND o.point={p} AND o.source='football-data'")
+        self.conn.execute(f"UPDATE picks SET {DEMOTE} WHERE won IS NULL AND tier IN {TRACKED_SQL} AND "
+                          "(bookmaker != 'bet365' OR EXISTS (" + static.format(
+                              m="picks.match_id", k="picks.market", s="picks.selection", p="picks.point") + "))")
+        for row in self.conn.execute("SELECT id, legs FROM combos WHERE won IS NULL").fetchall():
+            if any(l.get("ref_book") or self.conn.execute(
+                    static.format(m="?", k="?", s="?", p="?"),
+                    (l["match_id"], l["market"], l["selection"], l["point"])).fetchone()
+                   for l in json.loads(row["legs"] or "[]")):
+                self.conn.execute("UPDATE combos SET tier='verificar', stake=0, locked=0 WHERE id=?", (row["id"],))
 
     @contextmanager
     def tx(self):

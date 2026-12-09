@@ -15,7 +15,7 @@ from .backtest import summarize, tennis_backtest, walk_forward
 from .combos import build_combos, legs_json
 from .model.markets import label as market_label
 from .config import CUPS, FOOTBALL, OTHER, Settings, book_name, sport_of
-from .db import DB
+from .db import DB, DEMOTE, TRACKED_SQL, TRACKED_TIERS
 from .learn import metrics, recalibrate, settle
 from .model.dixon_coles import DCModel, fit, score_matrix
 from .model.elo import TeamElo, TennisElo, surface_of
@@ -31,7 +31,7 @@ from .sources.oddspapi import OddsPapi
 from . import tables
 from .stats import match_stats
 from .teams import match_player, match_team, match_us, norm, player_key
-from .value import evaluate_match, model_only, too_short
+from .value import book_mismatch, drop_static, evaluate_match, model_only, too_short
 
 log = logging.getLogger("radar")
 TZ = ZoneInfo("Europe/Madrid")
@@ -50,6 +50,7 @@ class Ctx:
     us_elo: dict = field(default_factory=dict)
     diag: dict = field(default_factory=dict)  # estado de cada fuente para la web
     injury_status: dict = field(default_factory=dict)  # liga → (fuente de bajas o None, nota)
+    mismatched: set = field(default_factory=set)  # partidos cuya cuota de bet365 de la API no cuadra con el consenso
 
 
 # ------------------------------------------------------------------ datos y modelos
@@ -344,7 +345,9 @@ def analyze(s: Settings, db: DB, ctx: Ctx, now: datetime, absences: dict, weight
         if m["sport"] not in s.active_sports:
             continue
         matches[m["id"]] = m
-        o = all_odds[all_odds["match_id"] == m["id"]]
+        o = drop_static(all_odds[all_odds["match_id"] == m["id"]])
+        if book_mismatch(o, s):
+            ctx.mismatched.add(m["id"])
         probs, notes, info = model_for(m, o, ctx, absences, s, now)
         st = match_stats(results.get(m["sport"]), m["home"], m["away"], now, draws=m["sport"] == "football")
         if st:
@@ -361,9 +364,6 @@ def analyze(s: Settings, db: DB, ctx: Ctx, now: datetime, absences: dict, weight
                 candidates += cs
                 preds += ps
             continue
-        b365 = o[o["bookmaker"] == s.book]
-        if not b365.empty and (b365["source"] == "football-data").all():
-            notes.append("Cuota de bet365 tomada el martes/viernes: confírmala antes de apostar")
         context = {"goal_avg": goal_avg.get(m["league"]), "model_total": (info or {}).get("total"),
                    "b365_calib": b365_calib}
         cs, ps = evaluate_match(m, o, probs, weights, s, notes, now=now, context=context)
@@ -441,13 +441,17 @@ def persist_combos(db: DB, combos: list[dict], ts: str, now: datetime) -> list[d
     return kept
 
 
-def save_picks(db: DB, candidates: list, ts: str, now: datetime) -> list[dict]:
+def save_picks(db: DB, candidates: list, ts: str, now: datetime, mismatched: set = frozenset()) -> list[dict]:
     """Inserta/actualiza jugadas. Una jugada que se ha mostrado como 'valor' (o se avisó) queda CONGELADA: se guarda
     la cuota, probabilidad y stake de ese momento y ya no se toca ni se borra (el seguimiento mide lo que se
     recomendó, no la última cuota antes del partido). Su estado actual va a current_odds / current_ev / active."""
     seen = set()
     changed = []
     with db.tx() as c:
+        for mid in mismatched:  # (v11) lo registrado con una cuota que resulta estar mal sale del seguimiento
+            c.execute(f"UPDATE picks SET {DEMOTE} WHERE match_id=? AND won IS NULL AND tier IN {TRACKED_SQL}", (mid,))
+            c.execute("UPDATE combos SET tier='verificar', stake=0, locked=0 WHERE won IS NULL AND instr(legs, ?) > 0",
+                      (mid,))
         for cd in candidates:
             r = cd.as_row()
             key = (r["match_id"], r["market"], r["selection"], r["point"])
@@ -489,7 +493,6 @@ def save_picks(db: DB, candidates: list, ts: str, now: datetime) -> list[dict]:
     return changed
 
 
-TRACKED_TIERS = ("valor", "solida", "moderado", "cuota_alta")
 TIER_ORDER = {"valor": 0, "cuota_alta": 1, "solida": 2, "moderado": 3, "verificar": 4, "revisar": 5, "pronostico": 6}
 MAIN_MARKET = {"football": "1x2"}
 
@@ -543,7 +546,9 @@ def analysis_rows(preds: pd.DataFrame, matches: dict, now: datetime, s: Settings
         ev, p, verified = float(r["ev"]), float(r["p_final"]), int(r["verified"])
         src = r.get("price_src") if isinstance(r.get("price_src"), str) else ("bet365" if verified else "estimada")
         rb = r.get("ref_book") if isinstance(r.get("ref_book"), str) else None
-        who = "bet365" if src == "bet365" else f"bet365 (estimada desde {book_name(rb)})" if src == "mercado" else "bet365"
+        who = "bet365"
+        target = f"{r['min_odds']:.2f}".replace(".", ",")
+        hoy = f" (hoy ~{r['price']:.2f}, estimada desde {book_name(rb)})".replace(".", ",") if src == "mercado" else ""
 
         def fp(x: float, signed: bool = False) -> str:  # porcentaje con coma decimal
             return (f"{x:+.1%}" if signed else f"{x:.1%}").replace(".", ",")
@@ -556,11 +561,11 @@ def analysis_rows(preds: pd.DataFrame, matches: dict, now: datetime, s: Settings
         elif top == "moderado":
             light, rec = "verde", f"Valor moderado: ventaja ligera de {fp(ev, True)} sobre el precio justo"
         elif top == "verificar":
-            light, rec = "ambar", f"Por confirmar: apostar solo si bet365 paga {r['min_odds']:.2f} o más".replace(".", ",")
+            light, rec = "ambar", f"Cuota objetivo: apostar solo si bet365 paga {target} o más{hoy}"
         elif top == "revisar":
             light, rec = "rojo", "Revisar: valor anómalo, probable error de datos. No apostar"
-        elif src not in ("bet365", "mercado"):
-            light, rec = "gris", "Sin cuota fiable todavía: solo informativo"
+        elif not verified:
+            light, rec = "gris", f"Sin cuota confirmada: solo con bet365 a {target} o más{hoy}"
         elif ev >= -0.03:
             light, rec = "ambar", f"Sin ventaja: {who} cobra un margen de {fp(-ev)} sobre el precio justo"
         else:
@@ -691,14 +696,14 @@ def run(s: Settings | None = None, now: datetime | None = None, send: bool = Tru
     n_settled = settle(db, results_by_sport(ctx), now, scores or None)
     weights = recalibrate(db, s)
 
-    # 2) Cuotas: football-data (bet365 gratis en fútbol) + The Odds API (consenso)
+    # 2) Cuotas: The Odds API (consenso) + football-data (solo calibración y calendario: nunca cuota apostable)
     frames, fixtures = [], []
     if "football" in s.active_sports:
         f = fd.load_fixtures()
         if not f.empty:
             f = f.assign(fetched_at=football_data_timestamp(db, f, now))
         frames.append(f)
-        ctx.diag["football-data (cuotas bet365)"] = dict(ok=not f.empty, filas=len(f), detalle=(
+        ctx.diag["football-data (calibración)"] = dict(ok=not f.empty, filas=len(f), detalle=(
             f"{f['league'].nunique()} ligas, {f[['home', 'away']].drop_duplicates().shape[0]} partidos" if not f.empty
             else "sin partidos próximos publicados (se actualiza martes y viernes por la tarde)"))
     oa = api.fetch(now)
@@ -759,7 +764,7 @@ def run(s: Settings | None = None, now: datetime | None = None, send: bool = Tru
             c.execute("INSERT OR REPLACE INTO predictions VALUES (?,?,?,?,?,?,?,?,NULL)",
                       (p["match_id"], p["market"], p["selection"], p["point"], p["p_model"], p["p_market"],
                        p["p_final"], ts))
-    save_picks(db, candidates, ts, now)
+    save_picks(db, candidates, ts, now, ctx.mismatched)
     save_tables(db, ctx)
 
     # 5) Combinadas por perfil (partidos de las próximas 36 h)

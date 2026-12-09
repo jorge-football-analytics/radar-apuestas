@@ -100,7 +100,7 @@ def leg_report(m: dict, sport: str, market: str, selection: str, point: float, i
 
 
 def leg_pool(preds, matches: dict, s: Settings, infos: dict | None = None, tables: dict | None = None) -> list[dict]:
-    """Selecciones candidatas a pata, con su informe. priced=True si hay cuota de bet365 coherente y reciente."""
+    """Selecciones candidatas a pata, con su informe. priced=True si hay cuota de bet365 confirmada."""
     infos = infos or {}
     out = []
     for r in _records(preds):
@@ -115,9 +115,8 @@ def leg_pool(preds, matches: dict, s: Settings, infos: dict | None = None, table
         age = r.get("b365_age_h")
         src = r.get("price_src") if isinstance(r.get("price_src"), str) else None
         ref_book = r.get("ref_book") if src == "mercado" and isinstance(r.get("ref_book"), str) else None
-        # operable: bet365 coherente y reciente, o la mejor cuota real de otra casa (referencia de mercado)
-        priced = (bool(r.get("verified")) and (age is None or pd.isna(age) or age <= s.solid_b365_max_age_h)) \
-            or src == "mercado"
+        # (v11) operable solo con la cuota de bet365 confirmada
+        priced = bool(r.get("verified")) and (age is None or pd.isna(age) or age <= s.b365_confirm_max_age_h)
         price = float(r["price"]) if priced else round(1 / p, 3)
         if too_short(p, price, s) or price > s.max_odds or (priced and off_market(r.get("p_market"), price, s)):
             continue

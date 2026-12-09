@@ -20,7 +20,7 @@ DATA = Path(__file__).parent / "data"
 T0 = "2026-11-20T11:51:45+00:00"
 
 
-def rows(book, market, prices, point=0.0, t=T0, source="x"):
+def rows(book, market, prices, point=0.0, t=T0, source="oddspapi"):
     sels = {"1x2": "HDA", "ml": "HA", "ou": "OU"}[market]
     return [dict(bookmaker=book, market=market, selection=s, point=point, price=p, fetched_at=t, source=source)
             for s, p in zip(sels, prices)]
@@ -90,17 +90,17 @@ def test_bet365_and_pinnacle_from_the_same_call_are_enough():
     t = now.isoformat()
     nba = dict(id="nba|x", sport="basketball", league="nba", kickoff="2026-11-28T01:00:00+00:00", home="A", away="B")
     odds = pd.DataFrame(rows("bet365", "ml", [1.95, 1.90], t=t) + rows("pinnacle", "ml", [1.80, 2.10], t=t))
-    cands, _ = evaluate_match(nba, odds, None, {}, Settings(), now=now)
+    cands, _ = evaluate_match(nba, odds, None, {}, Settings(max_market_gap=0.15), now=now)
     v = [c for c in cands if c.tier == "valor"]
     assert len(v) == 1 and v[0].selection == "H" and v[0].n_books == 1 and v[0].n_sharp == 1
     # con una sola casa blanda (no Pinnacle) NO basta
     odds2 = pd.DataFrame(rows("bet365", "ml", [1.95, 1.90], t=t) + rows("williamhill", "ml", [1.78, 2.02], t=t))
-    assert not [c for c in evaluate_match(nba, odds2, None, {}, Settings(), now=now)[0] if c.tier == "valor"]
+    assert not [c for c in evaluate_match(nba, odds2, None, {}, Settings(max_market_gap=0.15), now=now)[0] if c.tier == "valor"]
 
 
 def test_huge_ev_goes_to_revisar_with_zero_stake():
     now = datetime(2026, 11, 20, 13, tzinfo=timezone.utc)
-    cands, _ = evaluate_match(MATCH, _clean(b365=(3.20, 3.4, 2.2)), None, {}, Settings(), now=now)
+    cands, _ = evaluate_match(MATCH, _clean(b365=(3.20, 3.4, 2.2)), None, {}, Settings(book_mismatch_gap=1.0), now=now)
     h = [c for c in cands if c.selection == "H"][0]
     assert h.ev > 0.15 and h.tier == "revisar" and h.stake == 0 and h.elite == 0
     assert kelly_stake(0.6, 2.87, Settings()) == 0  # +72 %: nunca se apuesta
@@ -110,7 +110,7 @@ def test_old_bet365_price_is_only_verificar():
     now = datetime(2026, 11, 22, 13, tzinfo=timezone.utc)  # 49 h después de la cuota de bet365
     cands, _ = evaluate_match(MATCH, _clean(), None, {}, Settings(), now=now)
     h = [c for c in cands if c.selection == "H"][0]
-    assert h.tier == "verificar" and h.stake == 0 and "confírmala" in h.reasons
+    assert h.tier == "verificar" and h.stake == 0 and "no confirmada" in h.reasons
 
 
 def test_incoherent_bet365_market_is_not_verified():
@@ -201,7 +201,7 @@ def test_valor_picks_are_frozen(tmp_path):
     from radar.pipeline import save_picks
 
     db = DB(tmp_path / "p.db")
-    s = Settings(max_market_gap=0.15)  # se prueba el congelado, no el filtro del +8 % (v10)
+    s = Settings(max_market_gap=0.15)  # se prueba el congelado, no el tope sobre el consenso
     now = datetime(2026, 11, 20, 13, tzinfo=timezone.utc)
     cands, _ = evaluate_match(MATCH, _clean(), None, {}, s, now=now)
     save_picks(db, cands, now.isoformat(), now)
@@ -297,7 +297,8 @@ def _replay(settings: Settings) -> pd.DataFrame:
     partido y con el peso del modelo que había entonces (0,236 en más/menos). Por cada selección devuelve el nivel,
     la probabilidad limpia, el valor esperado contra la cuota de bet365 de entonces y las casas válidas que quedan."""
     picks = pd.read_csv(DATA / "casos_21_picks.csv")
-    odds = pd.read_csv(DATA / "casos_21_odds.csv")
+    # se prueba la limpieza del consenso: las cuotas de entonces se tratan como si llegaran de una API en vivo
+    odds = pd.read_csv(DATA / "casos_21_odds.csv").assign(source="oddspapi")
     model = pd.read_csv(DATA / "casos_21_model.csv")
     out = []
     for r in picks.itertuples():
@@ -330,7 +331,7 @@ def test_the_21_real_picks_no_longer_slip_through():
     assert not (full["tier"] == "valor").any() and not full["any_valor"].any(), full
     # 2) incluso relajando las dos reglas que podrían "salvarlas por falta de datos" (antigüedad de bet365 y mínimo de
     #    casas), ninguna de las 21 vuelve a ser 'valor': con el consenso limpio todas tienen valor esperado < +3 %
-    lax = _replay(Settings(b365_max_age_h=1e9, min_books=1))
+    lax = _replay(Settings(b365_confirm_max_age_h=1e9, min_books=1))
     assert not lax["any_valor"].any() and not (lax["tier"] == "valor").any(), lax
     lx = lax.set_index("id")
     assert (lx["ev"] < 0.03).all(), lax

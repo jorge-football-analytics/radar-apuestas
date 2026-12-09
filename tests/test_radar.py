@@ -117,12 +117,12 @@ def test_backtest_football():
 
 
 def _odds(rows):
-    return pd.DataFrame([dict(bookmaker=b, market="ml", selection=sel, point=0.0, price=p, source="x")
+    return pd.DataFrame([dict(bookmaker=b, market="ml", selection=sel, point=0.0, price=p, source="oddspapi")
                          for b, sel, p in rows])
 
 
 def test_value_only_bet365_and_tiers():
-    s = Settings()
+    s = Settings(max_market_gap=0.15)
     m = dict(id="nba|2026-11-08|A|B", sport="basketball", league="nba", kickoff="2026-11-08T01:00:00+00:00",
              home="A", away="B")
     base = [("pinnacle", "H", 1.80), ("pinnacle", "A", 2.10), ("williamhill", "H", 1.75), ("williamhill", "A", 2.05),
@@ -174,7 +174,7 @@ def test_migrates_old_database(tmp_path):
     cols = {r[1] for r in db.conn.execute("PRAGMA table_info(picks)")}
     assert {"sport", "risk", "tier", "elite", "verified", "locked", "current_odds", "active"} <= cols
     assert "fetched_at" in {r[1] for r in db.conn.execute("PRAGMA table_info(odds)")}
-    assert db.get("schema_version") == 3
+    assert db.get("schema_version") == 4
     # las jugadas 'valor' antiguas quedan congeladas y todas las cuotas tienen hora
     assert db.df("SELECT count(*) n FROM picks WHERE tier='valor' AND locked=0")["n"].iloc[0] == 0
     assert db.df("SELECT count(*) n FROM odds WHERE fetched_at IS NULL")["n"].iloc[0] == 0
@@ -194,7 +194,8 @@ def test_pipeline_end_to_end(tmp_path, monkeypatch):
     past = hist[hist["date"] < pd.Timestamp("2026-11-01")]
     ko = (now + timedelta(days=1)).isoformat()
     pairs = [(TEAMS[2 * i], TEAMS[2 * i + 1]) for i in range(4)]
-    fixtures = make_fixtures(pairs, ko, truth, generous_book="bet365", boost=1.13)
+    # cuotas de una API en vivo (las de football-data ya no son apostables)
+    fixtures = make_fixtures(pairs, ko, truth, generous_book="bet365", boost=1.13).assign(source="oddspapi")
     nba_hist, strength = make_nba(start="2025-01-01", n_days=300)
     best, worst = max(strength, key=strength.get), min(strength, key=strength.get)
 
@@ -228,7 +229,7 @@ def test_pipeline_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline.notify, "send", lambda s, text: sent.append(text) or True)
 
     s = Settings(db_path=tmp_path / "radar.db", odds_api_key="x", oddspapi_key="y", telegram_token="x",
-                 telegram_chat_id="y", alert_max_day=3, sports="football,basketball")
+                 telegram_chat_id="y", alert_max_day=3, sports="football,basketball", max_market_gap=0.2)
     out = pipeline.run(s, now=now)
     assert out["por_deporte"].get("football") == 4 and out["por_deporte"].get("basketball") == 1, out
     from radar.db import DB
@@ -264,7 +265,7 @@ def test_pipeline_end_to_end(tmp_path, monkeypatch):
     out3 = pipeline.run(s, now=now + timedelta(days=3))
     assert out3["liquidados"] == 5
     db = DB(s.db_path)
-    assert db.df("SELECT count(*) n FROM picks WHERE won IS NULL")["n"].iloc[0] == 0
+    assert db.df("SELECT count(*) n FROM picks WHERE won IS NULL AND tier IN ('valor','solida','moderado','cuota_alta')")["n"].iloc[0] == 0
     db.close()
 
 

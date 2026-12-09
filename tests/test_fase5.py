@@ -12,7 +12,7 @@ T = NOW.isoformat()
 
 
 def rows(book, prices, market="1x2", sels="HDA"):
-    return [dict(bookmaker=book, market=market, selection=x, point=0.0, price=p, fetched_at=T, source="x")
+    return [dict(bookmaker=book, market=market, selection=x, point=0.0, price=p, fetched_at=T, source="oddspapi")
             for x, p in zip(sels, prices)]
 
 
@@ -32,14 +32,14 @@ def test_moderate_value_tier():
 
 
 def test_high_odds_tier():
-    # visitante: prob. justa sharp ≈ 32 %; bet365 3,30 → ≈ +7 % (v10: más de +8 % va a revisar) (v8: cuota alta exige ≥ +4 % y referencia sharp)
+    # visitante: prob. justa sharp ≈ 32 %; bet365 3,30 → ≈ +7 % (con el tope del consenso abierto) (v8: cuota alta exige ≥ +4 % y referencia sharp)
     odds = pd.DataFrame(rows("pinnacle", [2.30, 3.50, 2.90]) + rows("bet365", [2.10, 3.30, 3.30]))
-    cands, _ = evaluate_match(M, odds, None, {}, Settings(), now=NOW)
+    cands, _ = evaluate_match(M, odds, None, {}, Settings(max_market_gap=0.15), now=NOW)
     a = [c for c in cands if c.selection == "A"][0]
     assert a.tier == "cuota_alta" and 2.40 <= a.odds <= 3.50 and a.ev >= 0.04 and a.elite == 0
     # +3,8 % ya no basta en un no favorito
     odds2 = pd.DataFrame(rows("pinnacle", [2.20, 3.50, 3.10]) + rows("bet365", [2.05, 3.30, 3.45]))
-    c2, _ = evaluate_match(M, odds2, None, {}, Settings(), now=NOW)
+    c2, _ = evaluate_match(M, odds2, None, {}, Settings(max_market_gap=0.15), now=NOW)
     assert all(c.tier not in ("cuota_alta", "valor") for c in c2 if c.selection == "A")
 
 

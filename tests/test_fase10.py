@@ -18,7 +18,7 @@ M = dict(id="championship|x", sport="football", league="championship", kickoff=K
 
 
 def rows(book, prices, market="1x2", sels="HDA", point=0.0):
-    return [dict(bookmaker=book, market=market, selection=x, point=point, price=p, fetched_at=NOW.isoformat(), source="x")
+    return [dict(bookmaker=book, market=market, selection=x, point=point, price=p, fetched_at=NOW.isoformat(), source="oddspapi")
             for x, p in zip(sels, prices)]
 
 
@@ -44,9 +44,9 @@ def test_price_far_above_consensus_goes_to_review_not_elite():
     o = pd.DataFrame(rows("pinnacle", [1.65, 4.33, 4.67]) + rows("bet365", [1.90, 4.00, 3.60]))  # +11 % sobre el justo
     h = [c for c in evaluate_match(M, o, None, {}, s, now=NOW)[0] if c.selection == "H"][0]
     assert h.tier == "revisar" and h.stake == 0 and h.elite == 0 and "desfasada" in h.reasons
-    ok = pd.DataFrame(rows("pinnacle", [1.65, 4.33, 4.67]) + rows("bet365", [1.77, 4.00, 4.20]))  # +4 %
+    ok = pd.DataFrame(rows("pinnacle", [1.65, 4.33, 4.67]) + rows("bet365", [1.76, 4.00, 4.20]))  # +3,7 %
     assert [c for c in evaluate_match(M, ok, None, {}, s, now=NOW)[0] if c.selection == "H"][0].tier == "valor"
-    assert off_market(0.589, 1.90, s) and not off_market(0.589, 1.80, s)
+    assert off_market(0.589, 1.90, s) and not off_market(0.589, 1.76, s)
 
 
 def pick(market, sel, point, odds, ev, tier="valor", match="m1", locked=1, active=1):

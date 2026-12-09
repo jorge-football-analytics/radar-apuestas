@@ -197,7 +197,7 @@ class OddsPapi:
         return min(left, max(2, math.ceil(left / runs_left)))
 
     def fetch_bulk(self, matches: list[dict], now: datetime, books: tuple[str, ...] | None = None,
-                   refresh_h: float = 6) -> list[dict]:
+                   refresh_h: float | None = None) -> list[dict]:
         """bet365 (y, si sobra presupuesto, Pinnacle) para nuestros partidos de las próximas horas con
         /odds-by-tournaments: 1 consulta = una casa en todos los partidos de hasta 5 competiciones.
         Orden: fútbol, baloncesto, tenis y NFL (dentro, las competiciones con más partidos nuestros). Cada deporte
@@ -205,6 +205,8 @@ class OddsPapi:
         porque otro gastó el cupo en listas. Se para al llegar al cupo de la ejecución."""
         if not self.enabled or not matches:
             return []
+        if refresh_h is None:  # renovar antes de que la cuota deje de estar confirmada (el cupo sigue mandando)
+            refresh_h = max(1.0, self.s.b365_confirm_max_age_h - 1)
         books = books or tuple(b.strip() for b in self.s.oddspapi_books.split(",") if b.strip())
         limit = now + timedelta(hours=self.s.oddspapi_window_h)
         by_sport: dict[str, list[dict]] = {}

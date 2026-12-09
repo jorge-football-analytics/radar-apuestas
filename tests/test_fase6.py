@@ -15,7 +15,7 @@ M = dict(id="nba|x", sport="basketball", league="nba", kickoff="2026-11-28T01:00
 
 
 def rows(book, prices, market="ml", sels="HA", point=0.0, t=T):
-    return [dict(bookmaker=book, market=market, selection=x, point=point, price=p, fetched_at=t, source="x")
+    return [dict(bookmaker=book, market=market, selection=x, point=point, price=p, fetched_at=t, source="oddspapi")
             for x, p in zip(sels, prices)]
 
 
@@ -34,8 +34,8 @@ def test_ref_price_best_real_book_with_outlier_guard_and_no_offshore():
     assert ref_price(o3, "ml", "H", 0.0, s, pd.Timestamp(NOW)) is None
 
 
-def test_without_bet365_the_operable_price_is_a_calibrated_bet365_estimate():
-    s = Settings(max_market_gap=0.15)  # aquí se prueba la calibración, no el filtro del +8 % (v10)
+def test_without_bet365_the_estimate_is_calibrated_and_only_a_target_price():
+    s = Settings(max_market_gap=0.15)  # aquí se prueba la calibración
     # Pinnacle: 1,50 / 2,80 → local justo ≈ 1,54. William Hill paga 1,74 → bet365 estimada 1,74 × 0,982 (tramo
     # 1,60-2,00 de la curva calibrada) = 1,71
     o = pd.DataFrame(rows("pinnacle", [1.50, 2.80]) + rows("williamhill", [1.74, 2.15]) + rows("unibet_se", [1.69, 2.20])
@@ -44,7 +44,7 @@ def test_without_bet365_the_operable_price_is_a_calibrated_bet365_estimate():
     h = [c for c in cands if c.selection == "H"][0]
     assert h.price_src == "mercado" and h.ref_book == "williamhill" and h.ref_price == 1.74
     assert h.odds == 1.71 and h.b365_est == 1.71 and abs(h.ev - (h.p_final * 1.71 - 1)) < 1e-9  # EV sobre la estimación
-    assert h.tier == "valor" and h.verified == 0 and h.elite == 0 and h.stake > 0  # Telegram solo con bet365 confirmada
+    assert h.tier == "verificar" and h.verified == 0 and h.elite == 0 and h.stake == 0  # nunca apostable
     assert "Cuota ref. mercado 1.74 (William Hill) → bet365 estimada 1.71 (×0.983 calibrado)" in h.reasons
     pr = [p for p in preds if p["selection"] == "H"][0]
     assert pr["price_src"] == "mercado" and pr["ref_price"] == 1.74 and pr["ref_age_h"] == 0

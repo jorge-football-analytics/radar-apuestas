@@ -229,10 +229,13 @@ class Settings:
     # (v10) suelo de TODO el radar: con cuota justa o cuota operable por debajo, el mercado no se muestra
     min_show_odds: float = field(default_factory=lambda: _f("MIN_SHOW_ODDS", 1.25))
     # (v10) si bet365 paga más de este margen sobre el consenso limpio, la cuota está desfasada o mal → 'revisar'
-    max_market_gap: float = field(default_factory=lambda: _f("MAX_B365_GAP", 0.08))
+    max_market_gap: float = field(default_factory=lambda: _f("MAX_B365_GAP", 0.04))
+    # (v11) cuota de bet365 CONFIRMADA: solo de API en vivo y de las últimas N horas
+    b365_confirm_max_age_h: float = field(default_factory=lambda: _f("B365_CONFIRM_MAX_AGE_H", 4))
+    # (v11) si el 1X2/ganador de bet365 difiere más que esto (en probabilidad sin margen) del consenso, los datos de
+    # bet365 de ese partido están mal: no se usa ninguno
+    book_mismatch_gap: float = field(default_factory=lambda: _f("BOOK_MISMATCH_GAP", 0.12))
     solid_min_ev: float = field(default_factory=lambda: _f("SOLID_MIN_EV", -0.005))
-    # Las sólidas son informativas (no van a Telegram): admiten cuotas de bet365 de hasta 72 h, avisando de la hora
-    solid_b365_max_age_h: float = field(default_factory=lambda: _f("SOLID_B365_MAX_AGE_H", 72))
     # Nivel 3 · Valor moderado: ventaja ligera (0 % ≤ valor < MIN_EV) en partidos equilibrados o mercados secundarios
     moderate_min_prob: float = field(default_factory=lambda: _f("MODERATE_MIN_PROB", 0.40))
     # Nivel 4 · Cuota alta / riesgo controlado: cuota 2,40-3,80 con infravaloración real frente al precio justo limpio
@@ -250,12 +253,7 @@ class Settings:
     exchange_overround: tuple = (0.99, 1.04)  # exchanges: casi sin margen
     # Las cuotas del consenso deben ser de ±N horas respecto a la de bet365 (si no, no se comparan)
     max_odds_gap_h: float = field(default_factory=lambda: _f("MAX_ODDS_GAP_H", 6))
-    # Cuota de bet365 más vieja que esto → 'verificar' (puede haber cambiado), no 'valor'
-    b365_max_age_h: float = field(default_factory=lambda: _f("B365_MAX_AGE_H", 24))
-    # (v8) cuota DIRECTA de bet365 (OddsPapi, football-data) que aún se usa como operable antes que una estimada.
-    # Entre B365_MAX_AGE_H y esto, sirve para todos los niveles salvo Élite (y se pide confirmarla)
-    b365_direct_max_age_h: float = field(default_factory=lambda: _f("B365_DIRECT_MAX_AGE_H", 48))
-    # cuota de referencia operable (mejor cuota real de una casa generalista) cuando bet365 no tiene cuota reciente
+    # cuota de referencia (mejor cuota real de una casa generalista) para estimar bet365 cuando no está confirmada
     ref_max_age_h: float = field(default_factory=lambda: _f("REF_MAX_AGE_H", 12))
     # (v8) sin cuota directa de bet365, la cuota operable es la de referencia × factor calibrado por rango de cuota
     # (radar/calib.py). B365_REF_DISCOUNT > 0 fuerza un descuento fijo en su lugar (no recomendado)

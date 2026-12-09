@@ -15,7 +15,7 @@ T = NOW.isoformat()
 
 def rows(book, market, prices, t=T):
     sels = {"1x2": "HDA", "ml": "HA"}[market]
-    return [dict(bookmaker=book, market=market, selection=s, point=0.0, price=p, fetched_at=t, source="x")
+    return [dict(bookmaker=book, market=market, selection=s, point=0.0, price=p, fetched_at=t, source="oddspapi")
             for s, p in zip(sels, prices)]
 
 
@@ -59,24 +59,20 @@ def test_odds_outside_range_are_never_recommended():
 def test_telegram_only_with_sharp_reference():
     soft = pd.DataFrame(rows("bwin", "1x2", [2.0, 3.4, 3.9]) + rows("williamhill", "1x2", [2.0, 3.3, 3.8]) +
                         rows("bet365", "1x2", [2.22, 3.3, 3.3]))
-    h = by_sel(evaluate_match(match(), soft, None, {}, Settings(), now=NOW)[0], "H")[0]
+    h = by_sel(evaluate_match(match(), soft, None, {}, Settings(max_market_gap=0.15), now=NOW)[0], "H")[0]
     # v8: sin casa sharp no hay consenso suficiente para Élite → valor moderado (y nunca Telegram)
     assert h.tier == "moderado" and h.elite == 0
     sharp = pd.DataFrame(rows("pinnacle", "1x2", [2.02, 3.5, 4.0]) + rows("bwin", "1x2", [2.0, 3.4, 3.9]) +
                          rows("williamhill", "1x2", [2.0, 3.3, 3.8]) + rows("bet365", "1x2", [2.22, 3.3, 3.3]))
-    h = by_sel(evaluate_match(match(), sharp, None, {}, Settings(), now=NOW)[0], "H")[0]
+    h = by_sel(evaluate_match(match(), sharp, None, {}, Settings(max_market_gap=0.15), now=NOW)[0], "H")[0]
     assert h.tier == "valor" and h.elite == 1 and h.n_sharp == 1
 
 
-def test_solid_accepts_older_bet365_price_up_to_72h():
-    old = (NOW - timedelta(hours=50)).isoformat()
-    odds = pd.DataFrame(rows("pinnacle", "1x2", [1.40, 4.9, 9.0], t=old) + rows("bet365", "1x2", [1.43, 4.5, 7.5], t=old))
-    h = by_sel(evaluate_match(match(), odds, None, {}, Settings(), now=NOW)[0], "H")[0]
-    assert h.tier == "solida" and "confírmala" in h.reasons
-    older = (NOW - timedelta(hours=80)).isoformat()
-    odds2 = pd.DataFrame(rows("pinnacle", "1x2", [1.40, 4.9, 9.0], t=older) +
-                         rows("bet365", "1x2", [1.43, 4.5, 7.5], t=older))
-    assert by_sel(evaluate_match(match(), odds2, None, {}, Settings(), now=NOW)[0], "H")[0].tier == "pronostico"
+def test_solid_needs_a_bet365_price_of_the_last_4h():
+    for hours, tier in ((3, "solida"), (5, "pronostico"), (50, "pronostico")):
+        t = (NOW - timedelta(hours=hours)).isoformat()
+        odds = pd.DataFrame(rows("pinnacle", "1x2", [1.40, 4.9, 9.0], t=t) + rows("bet365", "1x2", [1.43, 4.5, 7.5], t=t))
+        assert by_sel(evaluate_match(match(), odds, None, {}, Settings(), now=NOW)[0], "H")[0].tier == tier
 
 
 # ------------------------------------------------------------------ combinadas
@@ -113,7 +109,7 @@ def test_combos_decorrelated_and_honest_joint_probability():
 def test_analysis_rows_cover_every_match_with_light_and_recommendation():
     from radar.pipeline import analysis_rows
 
-    s = Settings()
+    s = Settings(max_market_gap=0.15)
     cases = {
         "elite": pd.DataFrame(rows("pinnacle", "1x2", [2.02, 3.5, 4.0]) + rows("bwin", "1x2", [2.0, 3.4, 3.9]) +
                               rows("bet365", "1x2", [2.22, 3.3, 3.3])),
@@ -134,7 +130,7 @@ def test_analysis_rows_cover_every_match_with_light_and_recommendation():
     assert out["solida"]["tier"] == "solida" and out["solida"]["light"] == "verde"
     assert out["margen"]["light"] == "ambar" and "margen" in out["margen"]["recommendation"]
     assert out["caro"]["light"] == "rojo" and out["caro"]["recommendation"].startswith("No apostar")
-    # sin bet365: la cuota real de otra casa (bwin) es la referencia operable y se nombra
+    # sin bet365: cuota objetivo, con la estimación desde la otra casa (bwin)
     assert out["sin_b365"]["price_src"] == "mercado" and "bwin" in out["sin_b365"]["recommendation"]
     assert out["vacio"]["light"] == "gris"
     for r in out.values():

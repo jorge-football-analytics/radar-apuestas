@@ -14,7 +14,7 @@ NBA = dict(id="nba|x", sport="basketball", league="nba", kickoff="2026-12-08T01:
 
 def rows(book, prices, market="1x2", sels="HDA", point=0.0, hours_ago=0.5):
     t = (NOW - timedelta(hours=hours_ago)).isoformat()
-    return [dict(bookmaker=book, market=market, selection=x, point=point, price=p, fetched_at=t, source="x")
+    return [dict(bookmaker=book, market=market, selection=x, point=point, price=p, fetched_at=t, source="oddspapi")
             for x, p in zip(sels, prices)]
 
 
@@ -24,22 +24,22 @@ def tier(cands, sel):
 
 
 def test_elite_needs_fresh_price_and_fresh_sharp_reference():
-    s = Settings()
+    s = Settings(max_market_gap=0.15)
     fresh = pd.DataFrame(rows("pinnacle", [1.80, 3.80, 4.80]) + rows("bet365", [1.95, 3.60, 4.30]))
     assert tier(evaluate_match(M, fresh, None, {}, s, now=NOW)[0], "H") == "valor"
     # cuotas de hace 5 h (bet365 y Pinnacle a la misma hora): ya no es Élite
     old = pd.DataFrame(rows("pinnacle", [1.80, 3.80, 4.80], hours_ago=5) + rows("bet365", [1.95, 3.60, 4.30], hours_ago=5))
-    assert tier(evaluate_match(M, old, None, {}, s, now=NOW)[0], "H") == "moderado"
+    assert tier(evaluate_match(M, old, None, {}, s, now=NOW)[0], "H") == "verificar"
 
 
 def test_nba_and_spreads_need_four_percent():
-    s = Settings()
+    s = Settings(max_market_gap=0.15)
     # NBA: +3 % sobre el precio justo sharp → antes Élite, ahora no se recomienda
     o = pd.DataFrame(rows("pinnacle", [1.80, 2.10], market="ml", sels="HA") + rows("bet365", [1.91, 1.85], market="ml", sels="HA"))
     c, _ = evaluate_match(NBA, o, None, {}, s, now=NOW)
     h = [x for x in c if x.selection == "H"]
     assert not h or h[0].tier not in ("valor", "moderado", "solida", "cuota_alta")
-    # +6,6 % sí (por encima de +8 % sería cuota desfasada)
+    # +6,6 % sí
     o2 = pd.DataFrame(rows("pinnacle", [1.80, 2.10], market="ml", sels="HA") + rows("bet365", [1.98, 1.80], market="ml", sels="HA"))
     assert tier(evaluate_match(NBA, o2, None, {}, s, now=NOW)[0], "H") == "valor"
 

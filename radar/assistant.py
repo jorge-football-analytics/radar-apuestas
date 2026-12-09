@@ -15,6 +15,7 @@ from math import ceil, prod
 import pandas as pd
 
 from .config import DURATION_MIN
+from .db import TRACKED_TIERS
 
 # objetivo de cada nivel de riesgo: (prob. mínima por selección, cuota total mínima, cuota total máxima)
 RISK_TARGET = {"bajo": (0.62, 1.25, 2.2), "medio": (0.45, 2.0, 4.5), "alto": (0.30, 4.0, 15.0)}
@@ -351,9 +352,20 @@ def default_deadline(now: datetime, days: int = 2) -> datetime:
     return now + timedelta(days=days)
 
 
+def quote_age_h(sel: pd.DataFrame, now: datetime) -> pd.Series:
+    """Horas que tiene AHORA la cuota de bet365 de cada selección: la que tenía al analizar más lo transcurrido."""
+    age = (pd.to_numeric(sel["b365_age_h"], errors="coerce") if "b365_age_h" in sel
+           else pd.Series(float("nan"), index=sel.index))
+    if "updated" not in sel:
+        return age
+    t = pd.to_datetime(sel["updated"], utc=True, format="ISO8601", errors="coerce")
+    return age + ((pd.Timestamp(now) - t).dt.total_seconds() / 3600).clip(lower=0).fillna(0)
+
+
 def pool_from_db(db, now: datetime, book: str = "bet365", min_ev: float = 0.025, solid_min_prob: float = 0.65,
-                 solid_min_ev: float = -0.005, max_age_h: float = 72) -> pd.DataFrame:
-    """Todas las selecciones futuras con cuota de bet365 (de menos de max_age_h horas) y probabilidad estimada."""
+                 solid_min_ev: float = -0.005, max_age_h: float = 4) -> pd.DataFrame:
+    """Todas las selecciones futuras con probabilidad estimada. priced=True solo con cuota de bet365 confirmada y de
+    menos de max_age_h horas en este momento."""
     from .config import SPORTS
     from .model.markets import label
     from .value import risk_of
@@ -365,9 +377,8 @@ def pool_from_db(db, now: datetime, book: str = "bet365", min_ev: float = 0.025,
                    FROM selections s JOIN matches m ON m.id = s.match_id
                    LEFT JOIN match_info i ON i.match_id = s.match_id
                    WHERE m.status = 'pendiente' AND m.kickoff > ? AND s.tier != 'revisar' AND COALESCE(s.weak, 0) = 0
-                     AND (COALESCE(s.n_books, 0) >= 2 OR COALESCE(s.n_sharp, 0) >= 1)
-                     AND (s.verified = 0 OR s.b365_age_h IS NULL OR s.b365_age_h <= ?)""",
-                (now.isoformat(), max_age_h)) if _has_table(db, "selections") else pd.DataFrame()
+                     AND (COALESCE(s.n_books, 0) >= 2 OR COALESCE(s.n_sharp, 0) >= 1)""",
+                (now.isoformat(),)) if _has_table(db, "selections") else pd.DataFrame()
     if not sel.empty:
         import json as _json
 
@@ -376,8 +387,11 @@ def pool_from_db(db, now: datetime, book: str = "bet365", min_ev: float = 0.025,
             "SELECT key, value FROM kv WHERE key LIKE 'tabla_%'").fetchall()}
         if "price_src" not in sel:
             sel["price_src"], sel["ref_book"], sel["b365_est"] = None, None, None
-        # operable: bet365 confirmada o la mejor cuota real de otra casa (referencia de mercado)
-        sel["priced"] = (sel["verified"].fillna(0).astype(int) == 1) | (sel["price_src"] == "mercado")
+        # operable solo bet365 confirmada y todavía reciente (la antigüedad sigue corriendo tras el análisis)
+        old = (quote_age_h(sel, now) > max_age_h) & (sel["verified"].fillna(0).astype(int) == 1)
+        sel.loc[old, "verified"] = 0
+        sel.loc[old & sel["tier"].isin(TRACKED_TIERS), "tier"] = "verificar"
+        sel["priced"] = sel["verified"].fillna(0).astype(int) == 1
         for col in ("ref_price", "ref_age_h"):
             if col not in sel:
                 sel[col] = None
@@ -399,7 +413,8 @@ def pool_from_db(db, now: datetime, book: str = "bet365", min_ev: float = 0.025,
                   JOIN odds o ON o.match_id = p.match_id AND o.market = p.market AND o.selection = p.selection
                              AND o.point = p.point AND o.bookmaker = ?
                   JOIN matches m ON m.id = p.match_id
-                  WHERE m.status = 'pendiente' AND m.kickoff > ? AND p.p_market IS NOT NULL""",
+                  WHERE m.status = 'pendiente' AND m.kickoff > ? AND p.p_market IS NOT NULL
+                    AND o.source IN ('oddspapi', 'the-odds-api')""",
                (book, now.isoformat()))
     if df.empty:
         return df

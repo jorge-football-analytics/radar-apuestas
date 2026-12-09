@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from .config import DEFAULT_WEIGHT, Settings
-from .db import DB
+from .db import DB, TRACKED_SQL
 from .model.markets import devig, outcome
 from .teams import match_team, player_key, us_key
 
@@ -98,8 +98,9 @@ def settle(db: DB, results: dict[str, pd.DataFrame], now: datetime, api_scores: 
                 res = None if void_all else outcome(p[0], p[1], p[2], hg, ag)
                 c.execute("UPDATE predictions SET won=? WHERE match_id=? AND market=? AND selection=? AND point=?",
                           (res, m["id"], p[0], p[1], p[2]))
-            for p in c.execute("SELECT id, market, selection, point, odds, stake FROM picks WHERE match_id=?",
-                               (m["id"],)).fetchall():
+            # (v11) solo lo recomendado: una «cuota objetivo» no se liquida (nadie la apostó a esa cuota)
+            for p in c.execute("SELECT id, market, selection, point, odds, stake FROM picks WHERE match_id=? AND "
+                               f"tier IN {TRACKED_SQL}", (m["id"],)).fetchall():
                 res = None if void_all else outcome(p[1], p[2], p[3], hg, ag)
                 if res is None:
                     c.execute("UPDATE picks SET won=-1, profit=0 WHERE id=?", (p[0],))
@@ -121,7 +122,7 @@ def settle(db: DB, results: dict[str, pd.DataFrame], now: datetime, api_scores: 
 def _settle_combos(db: DB) -> None:
     res = {r["id"]: (r["hg"], r["ag"]) for r in db.conn.execute(
         "SELECT id, hg, ag FROM matches WHERE status='finalizado'").fetchall()}
-    for c in db.conn.execute("SELECT id, legs, odds, stake FROM combos WHERE won IS NULL").fetchall():
+    for c in db.conn.execute("SELECT id, legs, odds, stake FROM combos WHERE won IS NULL AND COALESCE(tier, '') != 'verificar'").fetchall():
         legs = json.loads(c["legs"])
         if not all(l["match_id"] in res for l in legs):
             continue

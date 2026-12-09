@@ -63,16 +63,16 @@ MK = {"1x2": "Resultado", "ml": "Ganador", "ou": "Más/menos", "spread": "Hándi
       "dc": "Doble oportunidad", "combinada": "Combinada"}
 TIER = {  # nivel → (texto del badge, clase css)
     "valor": ("💎 Élite", "b-elite"), "solida": ("🛡️ Sólida", "b-solid"), "moderado": ("⚖️ Valor moderado", "b-mod"),
-    "cuota_alta": ("🔥 Cuota alta", "b-high"), "verificar": ("🎯 Por confirmar", "b-check"),
+    "cuota_alta": ("🔥 Cuota alta", "b-high"), "verificar": ("🎯 Cuota objetivo", "b-check"),
     "objetivo": ("🎯 Cuota objetivo", "b-check"), "revisar": ("⚠️ Revisar", "b-review"),
     "pronostico": ("Sin ventaja", "b-none"), "modelo": ("Sin cuotas", "b-none"), "sin_datos": ("Sin datos", "b-none")}
 TAB_NAME = {"valor": "💎 Élite", "solida": "🛡️ Sólidas", "moderado": "⚖️ Valor moderado", "cuota_alta": "🔥 Cuota alta",
-            "verificar": "🎯 Por confirmar", "revisar": "⚠️ Revisar"}
+            "verificar": "🎯 Cuota objetivo", "revisar": "⚠️ Revisar"}
 LIGHT = {"verde": "Recomendable", "ambar": "Con reservas", "rojo": "No apostar", "gris": "Sin datos fiables"}
 COMBO_NAME = {"segura": "Segura", "equilibrada": "Equilibrada", "valor": "Valor EV+", "conservadora": "Conservadora",
               "arriesgada": "Arriesgada"}
 COMBO_TIER = {"valor": ("💎 Con valor", "b-elite"), "solida": ("🛡️ Sólida", "b-solid"), "sin_ventaja": ("Sin ventaja", "b-none"),
-              "verificar": ("🎯 Por confirmar", "b-check"), "pronostico": ("Sin ventaja", "b-none")}
+              "verificar": ("🎯 Cuota objetivo", "b-check"), "pronostico": ("Sin ventaja", "b-none")}
 C = dict(bg="#070A0F", panel="#0D131C", line="#1E2A3A", text="#EAF0F6", mute="#8592A3", amber="#FFB020",
          green="#22D37F", red="#FF5C66", cyan="#3BC9F5", violet="#A78BFA", blue="#5B8CFF")
 
@@ -553,7 +553,8 @@ def opp_from_pick(r: dict) -> dict:
     sx = SEL_IDX.get((r["match_id"], r["market"], r["selection"], float(r.get("point") or 0))) or {}
     book = txt(r.get("bookmaker"), "bet365")
     tier = r["tier"]
-    priced = tier not in ("verificar", "revisar", "pronostico") or r.get("verified") == 1
+    confirmed = sx.get("verified") == 1 and tier != "revisar"
+    priced = tier not in ("verificar", "revisar", "pronostico") or confirmed
     p, odds = float(r["p_final"]), float(r["odds"])
     ref = book if book != "bet365" else None
     nb = sx.get("n_books") if sx.get("n_books") is not None else r.get("n_books")
@@ -565,8 +566,10 @@ def opp_from_pick(r: dict) -> dict:
                 away=r["away"], market=r["market"], label=txt(r.get("label")), p=p, odds=odds, priced=priced,
                 book=book if priced else None, b365_est=sx.get("b365_est"), ev=_v(r, "ev"), tier=tier,
                 ref_price=sx.get("ref_price") if ref else None, ref_age=sx.get("ref_age_h") if ref else None,
-                objetivo=not priced, min_odds=_v(r, "min_odds") or math.ceil(100 / p - 1e-9) / 100, cur_odds=None,
-                cur_book=None, conf=webdata.confidence_score(p, _v(r, "ev"), nb, sx.get("n_sharp"), priced,
+                objetivo=not priced, min_odds=_v(r, "min_odds") or math.ceil(100 / p - 1e-9) / 100,
+                cur_odds=sx.get("b365_est") if sx.get("price_src") == "mercado" else None,
+                cur_book=sx.get("ref_book") if sx.get("price_src") == "mercado" else None, confirmed=confirmed,
+                conf=webdata.confidence_score(p, _v(r, "ev"), nb, sx.get("n_sharp"), priced,
                                                              sx.get("b365_age_h"), bool(sx.get("derived"))),
                 stake=float(_v(r, "stake") or 0), why=[w for w in why if txt(w) != "—"], elite=int(r.get("elite") or 0),
                 off=r.get("locked") == 1 and r.get("active") == 0 and tier != "revisar", cur=_v(r, "current_odds"))
@@ -598,6 +601,8 @@ def price_src_html(o: dict) -> str:
                else f'<b>{e(book_name(o["book"]))}</b>')
         return (f'<div class="src">Estimada para bet365 desde la cuota ref. {ref} ({disc}){age_chip(o.get("ref_age"))}'
                 f' · cógela a <b>{num(o["min_odds"])}</b> o más</div>')
+    if not o.get("confirmed", True):
+        return f'<div class="src">Registrada a esta cuota; hoy cógela solo a <b>{num(o["min_odds"])}</b> o más</div>'
     return '<div class="src">Cuota confirmada en <b>bet365</b></div>'
 
 
@@ -1234,8 +1239,8 @@ def page_picks():
                    "Son la base de las combinadas.", "No hay sólidas para los próximos días."),
         "moderado": ("Ventaja ligera (entre 0 % y el umbral élite) frente al precio justo limpio.",
                      "Ninguna selección con ventaja ligera ahora mismo."),
-        "verificar": ("El mercado sugiere valor pero no hay cuota operable reciente: apuesta solo si bet365 paga la "
-                      "cuota mínima indicada.", "Nada pendiente de confirmar."),
+        "verificar": ("El mercado sugiere valor pero no hay cuota de bet365 confirmada: apuesta solo si bet365 paga la "
+                      "cuota mínima indicada. No cuentan en el seguimiento.", "Ninguna cuota objetivo ahora mismo."),
         "revisar": (f"Valor anormalmente alto o cuota más de un {pct(s.max_market_gap)} por encima del consenso: casi "
                     "siempre es una cuota desfasada o mal publicada. Nunca se apuesta.",
                     "Ninguna anomalía detectada."),
@@ -1634,10 +1639,10 @@ def page_status():
     st.markdown(
         '<p class="hint">1. <b>Precio justo limpio</b>: mercado sin margen con casas válidas (mercado completo y margen '
         'creíble). Si hay Pinnacle o exchanges, solo ellos. bet365 nunca entra en su propio consenso.<br>'
-        f'2. <b>Cuota operable</b>: la de bet365 directa (OddsPapi, football-data) si tiene menos de '
-        f'{num(s.b365_direct_max_age_h, 0)} h; si no, la mejor cuota real de una casa generalista × el factor calibrado '
-        'de bet365 para ese rango de cuota (tabla de arriba). Si la mejor supera en más de un 4 % a la segunda, se usa la '
-        'segunda.<br>'
+        f'2. <b>Cuota confirmada</b>: bet365 de una API en vivo (OddsPapi o The Odds API) de menos de '
+        f'{num(s.b365_confirm_max_age_h, 0)} h. Solo ella genera recomendaciones. Sin ella sale una <b>cuota objetivo</b> '
+        '(la mínima rentable) con la estimación de bet365: mejor cuota de una casa generalista × el factor calibrado '
+        '(tabla de arriba). La cuota objetivo no cuenta en el seguimiento.<br>'
         f'3. <b>Élite</b>: valor ≥ {pct(s.min_ev, True)}, cuota {num(s.min_odds)}-{num(s.max_odds)}, referencia sharp y '
         f'acuerdo del modelo (no más de {pct(s.consensus_gap)} por debajo del mercado). En no favoritos (cuota justa '
         f'> {num(s.shrink_odds)}) y empates la probabilidad se encoge hacia la del mercado sharp y se exige valor ≥ '
@@ -1650,8 +1655,8 @@ def page_status():
         f'5. <b>Revisar</b>: valor de más del {pct(s.max_ev)}: casi siempre es un error de datos.<br>'
         '6. <b>Seguimiento</b>: lo recomendado queda congelado con su cuota, su casa y su probabilidad. El CLV solo se mide '
         'contra el cierre de Pinnacle.<br>7. <b>Datos</b>: The Odds API (fútbol, NBA, NFL y tenis con unas 15 casas, '
-        'Pinnacle incluida), ESPN (calendario, resultados, DraftKings y lesiones de NBA/NFL), football-data (ligas y '
-        'bet365), OddsPapi (bet365 en bloque) y API-Football (bajas de fútbol).</p>', unsafe_allow_html=True)
+        'Pinnacle incluida), ESPN (calendario, resultados, DraftKings y lesiones de NBA/NFL), football-data (histórico y '
+        'calibración, nunca cuota apostable), OddsPapi (bet365 en bloque) y API-Football (bajas de fútbol).</p>', unsafe_allow_html=True)
     w = D["weights"] or {}
     if w:
         rows = [{"Deporte": SPORTS.get(k.split("|")[0], {}).get("nombre", k), "Mercado": MK.get(k.split("|")[1], k),
@@ -1680,7 +1685,7 @@ def page_status():
             return {"Partidos": d.get("partidos", 0),
                     "Por deporte": " ".join(f'{SPORTS[k]["icono"]} {v}' for k, v in dep.items() if k in SPORTS) or "—",
                     "Élite": d.get("valor", 0), "Cuota alta": d.get("cuota_alta", 0), "Sólidas": d.get("solidas", 0),
-                    "Moderadas": d.get("moderadas", 0), "Por confirmar": d.get("verificar", 0),
+                    "Moderadas": d.get("moderadas", 0), "Cuota objetivo": d.get("verificar", 0),
                     "Liquidados": d.get("liquidados", 0)}
         show_df(pd.DataFrame([{"Hora": when(r.ts), **resume(r.detail)} for r in R.itertuples()]))
     st.markdown('<p class="hint" style="margin-top:1.2rem">Juega solo con dinero que puedas perder. Si deja de ser '

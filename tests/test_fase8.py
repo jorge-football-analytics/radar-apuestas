@@ -15,7 +15,7 @@ M = dict(id="laliga|x", sport="football", league="laliga", kickoff="2026-12-03T2
 
 
 def rows(book, prices, market="1x2", sels="HDA", point=0.0, t=T):
-    return [dict(bookmaker=book, market=market, selection=x, point=point, price=p, fetched_at=t, source="x")
+    return [dict(bookmaker=book, market=market, selection=x, point=point, price=p, fetched_at=t, source="oddspapi")
             for x, p in zip(sels, prices)]
 
 
@@ -63,7 +63,7 @@ def test_draws_and_longshots_shrink_to_the_sharp_market():
 
 
 def test_elite_needs_model_agreement_and_draws_never_high_odds():
-    s = Settings()
+    s = Settings(max_market_gap=0.15)
     o = pd.DataFrame(rows("pinnacle", [1.80, 3.80, 4.80]) + rows("bet365", [1.95, 3.60, 4.30]))
     agree = {("1x2", "H", 0.0): 0.55, ("1x2", "D", 0.0): 0.26, ("1x2", "A", 0.0): 0.19}
     c, _ = evaluate_match(M, o, agree, {}, s, now=NOW)
@@ -85,11 +85,11 @@ def test_old_bet365_no_longer_kills_the_market_and_synced_direct_price_wins():
     _, preds = evaluate_match(M, o, None, {}, s, now=NOW)
     h = [x for x in preds if x["market"] == "1x2" and x["selection"] == "H"][0]
     assert h["price_src"] == "mercado" and h["price"] == round(1.86 * calib.ratio(1.86), 2)  # no compara la vieja
-    # todas las cuotas de la misma hora (hace 30 h): la directa de bet365 manda, pero no puede ser Élite
+    # todas las cuotas de la misma hora (hace 30 h): se enseña la de bet365, pero sin confirmar ni recomendar
     o2 = pd.DataFrame(rows("pinnacle", [1.80, 3.80, 4.80], t=old) + rows("bet365", [1.95, 3.60, 4.30], t=old))
     c2, _ = evaluate_match(M, o2, None, {}, s, now=NOW)
     h2 = [x for x in c2 if x.selection == "H"][0]
-    assert h2.price_src == "bet365" and h2.tier == "moderado" and "confírmala" in h2.reasons
+    assert h2.price_src == "bet365_vieja" and h2.tier == "verificar" and h2.verified == 0 and h2.stake == 0
 
 
 def test_safe_combo_two_low_risk_legs_of_72():
